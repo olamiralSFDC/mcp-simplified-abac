@@ -67,26 +67,13 @@ struct Settings {
 /// callers who need disambiguation can use distinct final segments.
 fn claim_key_of(claim_path: &str) -> String {
     let last = claim_path.rsplit('.').next().unwrap_or(claim_path);
-    last.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
 
 /// Split a comma-separated tool list into trimmed, non-empty names.
 fn split_tools(s: Option<&String>) -> Vec<String> {
-    s.map(|v| {
-        v.split(',')
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .collect()
-    })
-    .unwrap_or_default()
+    s.map(|v| v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 impl Settings {
@@ -256,14 +243,11 @@ fn tool_names_in_response(body: &[u8]) -> Vec<String> {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| {
-            v.get("result")
-                .and_then(|r| r.get("tools"))
-                .and_then(|t| t.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
-                        .collect()
-                })
+            v.get("result").and_then(|r| r.get("tools")).and_then(|t| t.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .collect()
+            })
         })
         .unwrap_or_default()
 }
@@ -366,9 +350,7 @@ fn read_claim_path(data_properties: &pdk::script::Value, claim: &str) -> Vec<Str
     // (e.g. an application identity like `azp`/`client_id`/`appid`, or a single group). Handle both
     // so the policy is identity-agnostic: roles, groups, and app/client identities all work.
     if let Some(arr) = current.as_slice() {
-        arr.iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect()
+        arr.iter().filter_map(|x| x.as_str().map(String::from)).collect()
     } else if let Some(s) = current.as_str() {
         vec![s.to_string()]
     } else {
@@ -408,13 +390,7 @@ type ReqOut = Option<std::collections::HashMap<String, Vec<String>>>;
 
 async fn request_filter(rs: RequestState, auth: &Authentication, s: &Settings) -> Flow<ReqOut> {
     let claims = claims_from_auth(auth, s);
-    let body = rs
-        .into_headers_state()
-        .await
-        .into_body_state()
-        .await
-        .handler()
-        .body();
+    let body = rs.into_headers_state().await.into_body_state().await.handler().body();
     match classify_request(&body) {
         // tools/call: the Cedar engine decides (deny-by-default, deny-wins, allow-union).
         McpRequest::Call(tool) => {
@@ -549,11 +525,7 @@ mod tests {
     }
     /// Config built from explicit `claims` blocks.
     fn cfg_claims(claims: Vec<Claims0Config>) -> Config {
-        Config {
-            enforcement: None,
-            reject_status_code: None,
-            claims,
-        }
+        Config { enforcement: None, reject_status_code: None, claims }
     }
     /// A single rule within a claim block.
     fn rc(
@@ -573,17 +545,11 @@ mod tests {
     }
     /// A claims map keyed by one claim key (the common single-dimension test case).
     fn cm(key: &str, vals: &[&str]) -> HashMap<String, Vec<String>> {
-        HashMap::from([(
-            key.to_string(),
-            vals.iter().map(|s| s.to_string()).collect(),
-        )])
+        HashMap::from([(key.to_string(), vals.iter().map(|s| s.to_string()).collect())])
     }
     /// A claim block with an explicit claim path.
     fn claim_block(claim: &str, rules: Vec<Rules0Config>) -> Claims0Config {
-        Claims0Config {
-            claim: Some(claim.into()),
-            rules,
-        }
+        Claims0Config { claim: Some(claim.into()), rules }
     }
 
     #[test]
@@ -604,22 +570,12 @@ mod tests {
     #[test]
     fn config_valid_builds_engine() {
         // A valid form resolves and the Cedar engine parses (fail-closed if it couldn't).
-        let s = Settings::from(&cfg(vec![rc(
-            "editor",
-            "allow",
-            "all",
-            None,
-            Some("delete_item"),
-        )]))
-        .unwrap();
+        let s = Settings::from(&cfg(vec![rc("editor", "allow", "all", None, Some("delete_item"))]))
+            .unwrap();
         assert!(s.engine.cedar_text().contains("unless"));
         // and it actually enforces the carve-out through real Cedar:
-        assert!(s
-            .engine
-            .allows(&cm("roles", &["editor"]), "tools/call", "create_item"));
-        assert!(!s
-            .engine
-            .allows(&cm("roles", &["editor"]), "tools/call", "delete_item"));
+        assert!(s.engine.allows(&cm("roles", &["editor"]), "tools/call", "create_item"));
+        assert!(!s.engine.allows(&cm("roles", &["editor"]), "tools/call", "delete_item"));
     }
 
     // ---- request classification ----
@@ -638,10 +594,7 @@ mod tests {
             classify_request(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
             McpRequest::Other
         ));
-        assert!(matches!(
-            classify_request(br#"not json"#),
-            McpRequest::Other
-        ));
+        assert!(matches!(classify_request(br#"not json"#), McpRequest::Other));
     }
 
     #[test]
@@ -655,10 +608,7 @@ mod tests {
     #[test]
     fn non_json_body_classifies_as_other_not_batch() {
         // Non-JSON bodies are not MCP — they must pass through as Other, not be denied as Batch.
-        assert!(matches!(
-            classify_request(b"not json at all"),
-            McpRequest::Other
-        ));
+        assert!(matches!(classify_request(b"not json at all"), McpRequest::Other));
         assert!(matches!(classify_request(b""), McpRequest::Other));
     }
 
@@ -668,10 +618,8 @@ mod tests {
     }
 
     fn tools_list_body(names: &[&str]) -> Vec<u8> {
-        let tools: Vec<_> = names
-            .iter()
-            .map(|n| serde_json::json!({"name":n,"description":"x"}))
-            .collect();
+        let tools: Vec<_> =
+            names.iter().map(|n| serde_json::json!({"name":n,"description":"x"})).collect();
         serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"tools":tools}}))
             .unwrap()
     }
@@ -729,10 +677,7 @@ mod tests {
     #[test]
     fn tool_names_in_response_extracts_names() {
         let body = tools_list_body(&["get_item", "create_item"]);
-        assert_eq!(
-            tool_names_in_response(&body),
-            vec!["get_item", "create_item"]
-        );
+        assert_eq!(tool_names_in_response(&body), vec!["get_item", "create_item"]);
         assert!(tool_names_in_response(b"not json").is_empty());
     }
 
@@ -740,13 +685,7 @@ mod tests {
     fn configured_tools_collects_specific_and_except() {
         // specific tools + an except carve-out both count as "configured names".
         let s = settings_for(vec![
-            rc(
-                "reader",
-                "allow",
-                "specific",
-                Some("get_item,list_items"),
-                None,
-            ),
+            rc("reader", "allow", "specific", Some("get_item,list_items"), None),
             rc("admin", "allow", "all", None, Some("delete_item")),
         ]);
         let cfg = s.engine.configured_tools();
@@ -758,13 +697,7 @@ mod tests {
     #[test]
     fn any_role_allows_detects_ungoverned_tool() {
         // reader can reach get_item; nothing can reach a tool no rule mentions.
-        let s = settings_for(vec![rc(
-            "reader",
-            "allow",
-            "specific",
-            Some("get_item"),
-            None,
-        )]);
+        let s = settings_for(vec![rc("reader", "allow", "specific", Some("get_item"), None)]);
         assert!(s.engine.any_role_allows("get_item"));
         assert!(!s.engine.any_role_allows("delete_item"));
     }
@@ -772,13 +705,7 @@ mod tests {
     #[test]
     fn cross_check_runs_at_most_once() {
         // The one-shot guard flips on the first call so we never spam the log per request.
-        let s = settings_for(vec![rc(
-            "reader",
-            "allow",
-            "specific",
-            Some("get_item"),
-            None,
-        )]);
+        let s = settings_for(vec![rc("reader", "allow", "specific", Some("get_item"), None)]);
         let body = tools_list_body(&["get_item", "create_item"]);
         assert!(!s.cross_checked.get());
         cross_check_config(&body, &s);
@@ -796,10 +723,7 @@ mod tests {
     fn sse_response_is_skipped_by_filter() {
         // should_skip_filtering returns true for text/event-stream, regardless of content-encoding.
         assert!(should_skip_filtering(Some("text/event-stream"), None));
-        assert!(should_skip_filtering(
-            Some("text/event-stream; charset=utf-8"),
-            None
-        ));
+        assert!(should_skip_filtering(Some("text/event-stream; charset=utf-8"), None));
     }
 
     /// A response with content-encoding (compressed) must also be skipped.
@@ -807,10 +731,7 @@ mod tests {
     fn compressed_response_is_skipped_by_filter() {
         assert!(should_skip_filtering(None, Some("gzip")));
         assert!(should_skip_filtering(Some("application/json"), Some("br")));
-        assert!(should_skip_filtering(
-            Some("application/json"),
-            Some("deflate")
-        ));
+        assert!(should_skip_filtering(Some("application/json"), Some("deflate")));
     }
 
     /// A plain application/json response with no content-encoding must NOT be skipped.
@@ -819,23 +740,14 @@ mod tests {
         assert!(!should_skip_filtering(Some("application/json"), None));
         assert!(!should_skip_filtering(None, None));
         // Partial content-type match — no "event-stream" substring.
-        assert!(!should_skip_filtering(
-            Some("application/octet-stream"),
-            None
-        ));
+        assert!(!should_skip_filtering(Some("application/octet-stream"), None));
     }
 
     /// For a JSON tools/list response, filter_tools_list must still work correctly end-to-end
     /// (no regression from the guard).
     #[test]
     fn json_tools_list_filtered_correctly_after_guard_check() {
-        let s = settings_for(vec![rc(
-            "reader",
-            "allow",
-            "specific",
-            Some("get_item"),
-            None,
-        )]);
+        let s = settings_for(vec![rc("reader", "allow", "specific", Some("get_item"), None)]);
         let body = tools_list_body(&["get_item", "delete_item"]);
         // Guard should NOT trigger for plain JSON
         assert!(!should_skip_filtering(Some("application/json"), None));
@@ -883,18 +795,11 @@ mod tests {
     #[test]
     fn omitted_claim_defaults_to_claims_roles() {
         // a block with no `claim` (via cfg) keys on the default claims.roles.
-        let s = Settings::from(&cfg(vec![rc(
-            "reader",
-            "allow",
-            "specific",
-            Some("get_item"),
-            None,
-        )]))
-        .unwrap();
+        let s =
+            Settings::from(&cfg(vec![rc("reader", "allow", "specific", Some("get_item"), None)]))
+                .unwrap();
         assert_eq!(s.claim_paths, vec!["claims.roles".to_string()]);
-        assert!(s
-            .engine
-            .allows(&cm("roles", &["reader"]), "tools/call", "get_item"));
+        assert!(s.engine.allows(&cm("roles", &["reader"]), "tools/call", "get_item"));
     }
 
     #[test]
@@ -906,9 +811,7 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(s.claim_paths, vec!["claims.roles".to_string()]);
-        assert!(s
-            .engine
-            .allows(&cm("roles", &["reader"]), "tools/call", "get_item"));
+        assert!(s.engine.allows(&cm("roles", &["reader"]), "tools/call", "get_item"));
     }
 
     #[test]
@@ -920,45 +823,22 @@ mod tests {
         .unwrap();
         assert_eq!(s.claim_paths, vec!["claims.groups".to_string()]);
         // the rule matches values in the `groups` claim, not `roles`
-        assert!(s.engine.allows(
-            &cm("groups", &["sd-architects"]),
-            "tools/call",
-            "delete_item"
-        ));
-        assert!(!s.engine.allows(
-            &cm("roles", &["sd-architects"]),
-            "tools/call",
-            "delete_item"
-        ));
+        assert!(s.engine.allows(&cm("groups", &["sd-architects"]), "tools/call", "delete_item"));
+        assert!(!s.engine.allows(&cm("roles", &["sd-architects"]), "tools/call", "delete_item"));
     }
 
     // ---- multi-claim config: list of { claim, rules } blocks ----
     #[test]
     fn multi_claim_blocks_resolve_each_to_its_claim() {
         let s = Settings::from(&cfg_claims(vec![
-            claim_block(
-                "claims.groups",
-                vec![rc("sd-architects", "allow", "all", None, None)],
-            ),
+            claim_block("claims.groups", vec![rc("sd-architects", "allow", "all", None, None)]),
             claim_block(
                 "claims.client_id",
-                vec![rc(
-                    "payments-ui",
-                    "allow",
-                    "specific",
-                    Some("get_item,create_item"),
-                    None,
-                )],
+                vec![rc("payments-ui", "allow", "specific", Some("get_item,create_item"), None)],
             ),
             claim_block(
                 "claims.account_type",
-                vec![rc(
-                    "human",
-                    "allow",
-                    "specific",
-                    Some("get_item,list_items"),
-                    None,
-                )],
+                vec![rc("human", "allow", "specific", Some("get_item,list_items"), None)],
             ),
         ]))
         .unwrap();
@@ -971,27 +851,11 @@ mod tests {
             ]
         );
         // each dimension gates independently through the one engine
-        assert!(s.engine.allows(
-            &cm("groups", &["sd-architects"]),
-            "tools/call",
-            "delete_item"
-        ));
-        assert!(s.engine.allows(
-            &cm("client_id", &["payments-ui"]),
-            "tools/call",
-            "create_item"
-        ));
-        assert!(!s.engine.allows(
-            &cm("client_id", &["payments-ui"]),
-            "tools/call",
-            "list_items"
-        ));
-        assert!(s
-            .engine
-            .allows(&cm("account_type", &["human"]), "tools/call", "list_items"));
-        assert!(!s
-            .engine
-            .allows(&cm("account_type", &["human"]), "tools/call", "create_item"));
+        assert!(s.engine.allows(&cm("groups", &["sd-architects"]), "tools/call", "delete_item"));
+        assert!(s.engine.allows(&cm("client_id", &["payments-ui"]), "tools/call", "create_item"));
+        assert!(!s.engine.allows(&cm("client_id", &["payments-ui"]), "tools/call", "list_items"));
+        assert!(s.engine.allows(&cm("account_type", &["human"]), "tools/call", "list_items"));
+        assert!(!s.engine.allows(&cm("account_type", &["human"]), "tools/call", "create_item"));
     }
 
     #[test]
@@ -1007,23 +871,13 @@ mod tests {
                 claim: None,
                 rules: vec![rc("reader", "allow", "specific", Some("get_item"), None)],
             },
-            claim_block(
-                "claims.groups",
-                vec![rc("sd-architects", "allow", "all", None, None)],
-            ),
+            claim_block("claims.groups", vec![rc("sd-architects", "allow", "all", None, None)]),
         ]))
         .unwrap();
         assert!(s.claim_paths.contains(&"claims.roles".to_string()));
         assert!(s.claim_paths.contains(&"claims.groups".to_string()));
-        assert!(s
-            .engine
-            .allows(&cm("roles", &["reader"]), "tools/call", "get_item"));
-        assert!(s.engine.allows(
-            &cm("groups", &["sd-architects"]),
-            "tools/call",
-            "delete_item"
-        ));
-
+        assert!(s.engine.allows(&cm("roles", &["reader"]), "tools/call", "get_item"));
+        assert!(s.engine.allows(&cm("groups", &["sd-architects"]), "tools/call", "delete_item"));
     }
 
     // ---- collision detection: two claim paths with the same last segment ----
@@ -1035,12 +889,10 @@ mod tests {
                 "claims.roles",
                 vec![rc("reader", "allow", "specific", Some("get_item"), None)],
             ),
-            claim_block(
-                "realm_access.roles",
-                vec![rc("admin", "allow", "all", None, None)],
-            ),
+            claim_block("realm_access.roles", vec![rc("admin", "allow", "all", None, None)]),
         ]))
-        .err().expect("expected Err");
+        .err()
+        .expect("expected Err");
         let msg = err.to_string();
         assert!(
             msg.contains("roles"),
