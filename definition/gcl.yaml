@@ -6,15 +6,9 @@ metadata:
     title: MCP Simplified ABAC
     category: Custom
     description: >-
-      Per-identity access control for MCP tools without writing Cedar. Add one or more CLAIM blocks;
-      each block names a claim attribute (e.g. roles, groups, client_id, account type) and lists its
-      rules. For each rule choose allow or deny, scope all-tools or a specific list, and optionally an
-      "except" carve-out (only with scope=all). The policy reads each named claim (set by an upstream
-      JWT Validation policy) and permits/denies each tools/call accordingly. Decisions union the allows
-      across all blocks, a matching deny in ANY block wins, and anything unmatched is denied by default.
-      One block = classic single-claim (role) ABAC; several blocks = all-dimensions ABAC on one proxy.
-      A convenience layer over the native MCP Access Control (Cedar) enforcement — same effect, simpler
-      configuration.
+      Form-based per-identity access control for MCP tools — no Cedar required.
+      Configure claim blocks (roles, groups, client_id, account type) with allow/deny rules;
+      the embedded Cedar engine enforces tools/call and filters tools/list. Deny-by-default.
     metadata/interfaceScope: api,resource
 spec:
   extends:
