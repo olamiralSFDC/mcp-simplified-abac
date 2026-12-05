@@ -1,0 +1,128 @@
+---
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: Extension
+metadata:
+  labels:
+    title: MCP Simplified ABAC
+    category: Custom
+    description: >-
+      Per-identity access control for MCP tools without writing Cedar. Add one or more CLAIM blocks;
+      each block names a claim attribute (e.g. roles, groups, client_id, account type) and lists its
+      rules. For each rule choose allow or deny, scope all-tools or a specific list, and optionally an
+      "except" carve-out (only with scope=all). The policy reads each named claim (set by an upstream
+      JWT Validation policy) and permits/denies each tools/call accordingly. Decisions union the allows
+      across all blocks, a matching deny in ANY block wins, and anything unmatched is denied by default.
+      One block = classic single-claim (role) ABAC; several blocks = all-dimensions ABAC on one proxy.
+      A convenience layer over the native MCP Access Control (Cedar) enforcement — same effect, simpler
+      configuration.
+    metadata/interfaceScope: api,resource
+spec:
+  extends:
+    - name: extension-definition
+      namespace: default
+  properties:
+    # --- Claim blocks: one or more claim attributes, each with its own rule list ---
+    # Each block names a claim attribute and carries rules matched against THAT claim's values. For the
+    # classic "roles" setup, a single block with the default claim (claims.roles) is all you need.
+    # Rule form (per rule):
+    #   effect:  ( ) allow   ( ) deny
+    #   scope:   ( ) all     ( ) specific -> tools
+    #   except:  [ ] except  -> exceptTools   (only meaningful when scope = all)
+    claims:
+      type: array
+      items:
+        type: object
+        properties:
+          claim:
+            type: string
+            title: Claim path
+            default: claims.roles
+            description: >-
+              Dotted path to this block's claim attribute. Defaults to "claims.roles" — the convention
+              the JWT Validation policy uses (the decoded claim set is stored under a `claims` object,
+              which is also what the native MCP Access Control reads as
+              `principal.properties.claims.roles`). Use other paths for other dimensions, e.g.
+              "claims.groups" (AD group), "claims.client_id" (specific app/service/agent),
+              "claims.account_type" (human/agent/application/service). The last path segment becomes the
+              Cedar attribute key (so "claims.client_id" -> client_id). Use a plain name (e.g. "roles")
+              if your setup stores the claim at the top level.
+          rules:
+            type: array
+            items:
+              type: object
+              properties:
+                name:
+                  type: string
+                  title: Value name
+                  description: >-
+                    REQUIRED. The value matched exactly against this block's claim (e.g. a role, a group
+                    name, a client_id, an account type). One rule per value.
+                effect:
+                  type: string
+                  title: Effect (allow / deny)
+                  enum:
+                    - allow
+                    - deny
+                  description: >-
+                    REQUIRED. "allow" grants access to the tools in scope; "deny" blocks them. The union
+                    of allows applies across all rules and blocks, but a matching deny always wins
+                    (deny-by-default: a caller matching no rule is denied).
+                scope:
+                  type: string
+                  title: Scope (all / specific)
+                  enum:
+                    - all
+                    - specific
+                  description: >-
+                    REQUIRED. "all" = every tool (use "Except tools" to carve some out). "specific" =
+                    only the tools listed in "Tools" (which then becomes REQUIRED).
+                tools:
+                  type: string
+                  title: Tools (required when scope = specific)
+                  description: >-
+                    Comma-separated tool names (e.g. "get_item,list_items"). REQUIRED when scope =
+                    specific; IGNORED when scope = all (use "Except tools" instead). For
+                    effect=allow+specific these are the only allowed tools; for effect=deny+specific
+                    these are the blocked tools (the rest are allowed).
+                exceptTools:
+                  type: string
+                  title: Except tools (only applies when scope = all)
+                  description: >-
+                    OPTIONAL carve-out, a comma-separated tool list. Only meaningful when scope = all;
+                    IGNORED when scope = specific. For effect=allow+all it is the set to BLOCK
+                    (everything except these); for effect=deny+all it is the set to still PERMIT (only
+                    these). Leave empty for no carve-out.
+              required:
+                - name
+                - effect
+                - scope
+            description: >-
+              Access rules for this claim block. `name` = the value matched against the block's claim.
+              `effect` = allow | deny. `scope` = all (every tool) | specific (the `tools` list). Examples:
+              allow+all = full access; allow+all+exceptTools="delete" = everything except delete;
+              allow+specific tools="get,list" = only get/list; deny+all = no access; deny+specific
+              tools="delete" = block delete, allow the rest.
+        required:
+          - rules
+      default: []
+      description: >-
+        One or more claim blocks. Each block = { claim: <dotted path, default claims.roles>, rules: [
+        { name, effect, scope, tools?, exceptTools? }, ... ] }. A single block is classic role-based
+        ABAC; several blocks authorize across multiple dimensions on one proxy. Allows union across all
+        blocks; a matching deny in any block wins; unmatched = denied.
+    # --- Failure behaviour ---
+    enforcement:
+      type: string
+      enum:
+        - enforce
+        - observe
+      default: enforce
+      description: >-
+        enforce = reject disallowed tools (fail closed). observe = log the decision but allow
+        (for rollout/soak before enforcing).
+    rejectStatusCode:
+      type: integer
+      default: 403
+      description: HTTP status returned on a denied (enforced) tool call.
+  required:
+    - claims

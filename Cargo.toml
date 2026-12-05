@@ -1,0 +1,36 @@
+# Copyright 2026 Salesforce, Inc. All rights reserved.
+[package]
+name = "mcp_simplified_abac"
+version = "1.2.3"
+rust-version = "1.88.0"
+edition = "2021"
+resolver = "2"
+
+[package.metadata.anypoint]
+group_id = "<YOUR_ANYPOINT_ORG_ID>"
+definition_asset_id = "mcp-simplified-abac"
+implementation_asset_id = "mcp-simplified-abac-flex"
+
+[dependencies]
+pdk = { version = "1.11.0" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+anyhow = "1.0"
+# Real Cedar engine, embedded in the policy WASM. The form is translated to Cedar at config load and
+# evaluated by this engine at runtime — identical processing to the OOTB mcp-access-control policy.
+cedar-policy = { version = "4.15.0", default-features = false }
+
+[dev-dependencies]
+pdk-test = { version = "1.11.0" }
+pdk-unit = { version = "1.11.0" }
+httpmock = "0.6"
+reqwest = "0.11"
+
+[lib]
+# cdylib for the WASM build; rlib so integration tests can link the crate.
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+lto = true
+opt-level = 'z'
+strip = "debuginfo"
