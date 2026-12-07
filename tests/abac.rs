@@ -131,22 +131,42 @@ fn allow_all_reaches_upstream() {
 
 #[test]
 fn allow_all_except_blocks_carveout() {
-    let c = cfg(serde_json::json!([{"name":"editor","effect":"allow","scope":"all","exceptTools":"delete_item"}]));
-    assert_eq!(run(c.clone(), &["editor"], "create_item").status_code(), ALLOWED, "non-excepted allowed");
-    assert_eq!(run(c, &["editor"], "delete_item").status_code(), DENIED, "excepted tool blocked");
+    let c = cfg(
+        serde_json::json!([{"name":"editor","effect":"allow","scope":"all","exceptTools":"delete_item"}]),
+    );
+    assert_eq!(
+        run(c.clone(), &["editor"], "create_item").status_code(),
+        ALLOWED,
+        "non-excepted allowed"
+    );
+    assert_eq!(
+        run(c, &["editor"], "delete_item").status_code(),
+        DENIED,
+        "excepted tool blocked"
+    );
 }
 
 #[test]
 fn allow_specific_only_listed() {
-    let c = cfg(serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item,list_items"}]));
-    assert_eq!(run(c.clone(), &["reader"], "get_item").status_code(), ALLOWED);
+    let c = cfg(
+        serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item,list_items"}]),
+    );
+    assert_eq!(
+        run(c.clone(), &["reader"], "get_item").status_code(),
+        ALLOWED
+    );
     assert_eq!(run(c, &["reader"], "create_item").status_code(), DENIED);
 }
 
 #[test]
 fn deny_specific_blocks_listed_allows_rest() {
-    let c = cfg(serde_json::json!([{"name":"editor","effect":"deny","scope":"specific","tools":"delete_item"}]));
-    assert_eq!(run(c.clone(), &["editor"], "delete_item").status_code(), DENIED);
+    let c = cfg(
+        serde_json::json!([{"name":"editor","effect":"deny","scope":"specific","tools":"delete_item"}]),
+    );
+    assert_eq!(
+        run(c.clone(), &["editor"], "delete_item").status_code(),
+        DENIED
+    );
     assert_eq!(run(c, &["editor"], "get_item").status_code(), ALLOWED);
 }
 
@@ -158,7 +178,9 @@ fn no_matching_role_denied_by_default() {
 
 #[test]
 fn observe_mode_allows_denied() {
-    let mut c = cfg(serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item"}]));
+    let mut c = cfg(
+        serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item"}]),
+    );
     c["enforcement"] = serde_json::json!("observe");
     // create_item would be denied in enforce, but observe lets it through.
     assert_eq!(run(c, &["reader"], "create_item").status_code(), ALLOWED);
@@ -167,17 +189,25 @@ fn observe_mode_allows_denied() {
 #[test]
 fn non_tools_call_passes_through() {
     // tools/list is not gated by this policy.
-    let c = cfg(serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item"}]));
+    let c = cfg(
+        serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item"}]),
+    );
     let mut test = UnitTestBuilder::default()
         .with_config(c.to_string())
-        .with_http_upstream_from_authority("backend", |_req: UnitHttpRequest| UnitHttpResponse::new(ALLOWED))
+        .with_http_upstream_from_authority("backend", |_req: UnitHttpRequest| {
+            UnitHttpResponse::new(ALLOWED)
+        })
         .with_entrypoint(mcp_simplified_abac::configure);
     let req = UnitHttpRequest::custom("POST")
         .with_path("/mcp/")
         .with_header("content-type", "application/json")
         .with_body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         .with_authentication_data(auth_with_roles(&["reader"]));
-    assert_eq!(test.request(req).status_code(), ALLOWED, "tools/list must pass through");
+    assert_eq!(
+        test.request(req).status_code(),
+        ALLOWED,
+        "tools/list must pass through"
+    );
 }
 
 /// Config that relies on the DEFAULT claim path ("claims.roles") — i.e. omits `claim` on the block.
@@ -189,9 +219,17 @@ fn cfg_nested(roles: serde_json::Value) -> serde_json::Value {
 #[test]
 fn nested_claims_path_allows_matching_role() {
     // Mirrors the live gateway: roles at properties.claims.roles, default rolesClaim.
-    let c = cfg_nested(serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item,list_items"}]));
-    assert_eq!(run_nested(c.clone(), &["reader"], "get_item").status_code(), ALLOWED);
-    assert_eq!(run_nested(c, &["reader"], "create_item").status_code(), DENIED);
+    let c = cfg_nested(
+        serde_json::json!([{"name":"reader","effect":"allow","scope":"specific","tools":"get_item,list_items"}]),
+    );
+    assert_eq!(
+        run_nested(c.clone(), &["reader"], "get_item").status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_nested(c, &["reader"], "create_item").status_code(),
+        DENIED
+    );
 }
 
 #[test]
@@ -218,18 +256,34 @@ fn group_identity_allows_permitted_tool() {
         {"name":"sd-everyone","effect":"allow","scope":"specific","tools":"get_item,list_items"}
     ]));
     // architect group -> full access (read + write)
-    assert_eq!(run_group(c.clone(), &["sd-architects"], "create_item").status_code(), ALLOWED);
-    assert_eq!(run_group(c.clone(), &["sd-architects"], "get_item").status_code(), ALLOWED);
+    assert_eq!(
+        run_group(c.clone(), &["sd-architects"], "create_item").status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_group(c.clone(), &["sd-architects"], "get_item").status_code(),
+        ALLOWED
+    );
     // everyone group -> read-only (write denied)
-    assert_eq!(run_group(c.clone(), &["sd-everyone"], "get_item").status_code(), ALLOWED);
-    assert_eq!(run_group(c, &["sd-everyone"], "create_item").status_code(), DENIED);
+    assert_eq!(
+        run_group(c.clone(), &["sd-everyone"], "get_item").status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_group(c, &["sd-everyone"], "create_item").status_code(),
+        DENIED
+    );
 }
 
 #[test]
 fn group_identity_denies_when_not_in_group() {
-    let c = cfg_groups(serde_json::json!([{"name":"sd-architects","effect":"allow","scope":"all"}]));
+    let c =
+        cfg_groups(serde_json::json!([{"name":"sd-architects","effect":"allow","scope":"all"}]));
     // a caller in no matching group is denied by default (deny-by-default)
-    assert_eq!(run_group(c, &["some-other-group"], "get_item").status_code(), DENIED);
+    assert_eq!(
+        run_group(c, &["some-other-group"], "get_item").status_code(),
+        DENIED
+    );
 }
 
 #[test]
@@ -239,8 +293,14 @@ fn group_identity_multi_group_union() {
         {"name":"sd-everyone","effect":"allow","scope":"specific","tools":"get_item"},
         {"name":"sd-architects","effect":"allow","scope":"specific","tools":"create_item"}
     ]));
-    assert_eq!(run_group(c.clone(), &["sd-everyone","sd-architects"], "get_item").status_code(), ALLOWED);
-    assert_eq!(run_group(c, &["sd-everyone","sd-architects"], "create_item").status_code(), ALLOWED);
+    assert_eq!(
+        run_group(c.clone(), &["sd-everyone", "sd-architects"], "get_item").status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_group(c, &["sd-everyone", "sd-architects"], "create_item").status_code(),
+        ALLOWED
+    );
 }
 
 // --- UC#7: identity-agnostic — APPLICATION / AGENT identity via a SCALAR (string) claim ----------
@@ -250,13 +310,25 @@ fn group_identity_multi_group_union() {
 /// Auth data with a scalar string identity claim at a nested path (e.g. claims.<claimName> = "<id>").
 fn auth_with_scalar_claim(claim_name: &str, value: &str) -> AuthenticationData {
     let props = serde_json::json!({ "claims": { claim_name: value } });
-    AuthenticationData::new(Some("app".to_string()), Some(value.to_string()), None, props)
+    AuthenticationData::new(
+        Some("app".to_string()),
+        Some(value.to_string()),
+        None,
+        props,
+    )
 }
 
-fn run_scalar(config: serde_json::Value, claim_name: &str, value: &str, tool: &str) -> UnitHttpResponse {
+fn run_scalar(
+    config: serde_json::Value,
+    claim_name: &str,
+    value: &str,
+    tool: &str,
+) -> UnitHttpResponse {
     let mut test = UnitTestBuilder::default()
         .with_config(config.to_string())
-        .with_http_upstream_from_authority("backend", |_r: UnitHttpRequest| UnitHttpResponse::new(ALLOWED))
+        .with_http_upstream_from_authority("backend", |_r: UnitHttpRequest| {
+            UnitHttpResponse::new(ALLOWED)
+        })
         .with_entrypoint(mcp_simplified_abac::configure);
     let req = UnitHttpRequest::custom("POST")
         .with_path("/mcp/")
@@ -271,9 +343,21 @@ fn application_identity_string_claim_azp() {
     // Application identity: `azp` (client_id) is a SINGLE STRING claim, not an array.
     let c = serde_json::json!({ "enforcement": "enforce", "rejectStatusCode": 403,
         "claims": [ { "claim": "claims.azp", "rules": [{"name":"svc-dedicated","effect":"allow","scope":"specific","tools":"get_item,list_items"}] } ] });
-    assert_eq!(run_scalar(c.clone(), "azp", "svc-dedicated", "get_item").status_code(), ALLOWED, "permitted app");
-    assert_eq!(run_scalar(c.clone(), "azp", "svc-dedicated", "create_item").status_code(), DENIED, "write denied");
-    assert_eq!(run_scalar(c, "azp", "unknown-app", "get_item").status_code(), DENIED, "unknown app denied");
+    assert_eq!(
+        run_scalar(c.clone(), "azp", "svc-dedicated", "get_item").status_code(),
+        ALLOWED,
+        "permitted app"
+    );
+    assert_eq!(
+        run_scalar(c.clone(), "azp", "svc-dedicated", "create_item").status_code(),
+        DENIED,
+        "write denied"
+    );
+    assert_eq!(
+        run_scalar(c, "azp", "unknown-app", "get_item").status_code(),
+        DENIED,
+        "unknown app denied"
+    );
 }
 
 #[test]
@@ -281,8 +365,14 @@ fn agent_identity_string_claim() {
     // Agent identity presented as a single-string claim (e.g. an agent id).
     let c = serde_json::json!({ "enforcement": "enforce", "rejectStatusCode": 403,
         "claims": [ { "claim": "claims.agent_id", "rules": [{"name":"research-agent","effect":"allow","scope":"specific","tools":"get_item"}] } ] });
-    assert_eq!(run_scalar(c.clone(), "agent_id", "research-agent", "get_item").status_code(), ALLOWED);
-    assert_eq!(run_scalar(c, "agent_id", "research-agent", "delete_item").status_code(), DENIED);
+    assert_eq!(
+        run_scalar(c.clone(), "agent_id", "research-agent", "get_item").status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_scalar(c, "agent_id", "research-agent", "delete_item").status_code(),
+        DENIED
+    );
 }
 
 // --- UC#7: MULTI-CLAIM — one proxy restricting across SEVERAL claim attributes at once -----------
@@ -295,13 +385,20 @@ fn agent_identity_string_claim() {
 /// exactly as JWT Validation would expose `principal.properties.claims.<attr>`.
 fn auth_with_claims(claims: serde_json::Value) -> AuthenticationData {
     let props = serde_json::json!({ "claims": claims });
-    AuthenticationData::new(Some("tester".to_string()), Some("test-client".to_string()), None, props)
+    AuthenticationData::new(
+        Some("tester".to_string()),
+        Some("test-client".to_string()),
+        None,
+        props,
+    )
 }
 
 fn run_multi(config: serde_json::Value, claims: serde_json::Value, tool: &str) -> UnitHttpResponse {
     let mut test = UnitTestBuilder::default()
         .with_config(config.to_string())
-        .with_http_upstream_from_authority("backend", |_r: UnitHttpRequest| UnitHttpResponse::new(ALLOWED))
+        .with_http_upstream_from_authority("backend", |_r: UnitHttpRequest| {
+            UnitHttpResponse::new(ALLOWED)
+        })
         .with_entrypoint(mcp_simplified_abac::configure);
     let req = UnitHttpRequest::custom("POST")
         .with_path("/mcp/")
@@ -341,10 +438,34 @@ fn cfg_uc7_multi() -> serde_json::Value {
 fn multi_claim_group_dimension_enforces() {
     let c = cfg_uc7_multi();
     // architects group -> all tools
-    assert_eq!(run_multi(c.clone(), serde_json::json!({"groups":["sd-architects"]}), "delete_item").status_code(), ALLOWED);
+    assert_eq!(
+        run_multi(
+            c.clone(),
+            serde_json::json!({"groups":["sd-architects"]}),
+            "delete_item"
+        )
+        .status_code(),
+        ALLOWED
+    );
     // everyone group -> read-only
-    assert_eq!(run_multi(c.clone(), serde_json::json!({"groups":["sd-everyone"]}), "get_item").status_code(), ALLOWED);
-    assert_eq!(run_multi(c, serde_json::json!({"groups":["sd-everyone"]}), "create_item").status_code(), DENIED);
+    assert_eq!(
+        run_multi(
+            c.clone(),
+            serde_json::json!({"groups":["sd-everyone"]}),
+            "get_item"
+        )
+        .status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_multi(
+            c,
+            serde_json::json!({"groups":["sd-everyone"]}),
+            "create_item"
+        )
+        .status_code(),
+        DENIED
+    );
 }
 
 #[test]
@@ -352,11 +473,43 @@ fn multi_claim_client_id_dimension_enforces() {
     let c = cfg_uc7_multi();
     // application token (client_id only, NO groups) — the single-claim limit is GONE: it's authorized
     // by its own block on the same proxy.
-    assert_eq!(run_multi(c.clone(), serde_json::json!({"client_id":["payments-ui"]}), "create_item").status_code(), ALLOWED);
-    assert_eq!(run_multi(c.clone(), serde_json::json!({"client_id":["payments-ui"]}), "list_items").status_code(), DENIED);
+    assert_eq!(
+        run_multi(
+            c.clone(),
+            serde_json::json!({"client_id":["payments-ui"]}),
+            "create_item"
+        )
+        .status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_multi(
+            c.clone(),
+            serde_json::json!({"client_id":["payments-ui"]}),
+            "list_items"
+        )
+        .status_code(),
+        DENIED
+    );
     // agent token -> get only
-    assert_eq!(run_multi(c.clone(), serde_json::json!({"client_id":["research-agent"]}), "get_item").status_code(), ALLOWED);
-    assert_eq!(run_multi(c, serde_json::json!({"client_id":["research-agent"]}), "create_item").status_code(), DENIED);
+    assert_eq!(
+        run_multi(
+            c.clone(),
+            serde_json::json!({"client_id":["research-agent"]}),
+            "get_item"
+        )
+        .status_code(),
+        ALLOWED
+    );
+    assert_eq!(
+        run_multi(
+            c,
+            serde_json::json!({"client_id":["research-agent"]}),
+            "create_item"
+        )
+        .status_code(),
+        DENIED
+    );
 }
 
 #[test]
@@ -365,9 +518,21 @@ fn multi_claim_union_across_attributes_in_one_token() {
     // human gives get/list, her user rule adds create.
     let c = cfg_uc7_multi();
     let alice = serde_json::json!({"account_type":["human"],"preferred_username":["alice.santos"]});
-    assert_eq!(run_multi(c.clone(), alice.clone(), "list_items").status_code(), ALLOWED, "from account_type");
-    assert_eq!(run_multi(c.clone(), alice.clone(), "create_item").status_code(), ALLOWED, "from user rule");
-    assert_eq!(run_multi(c, alice, "delete_item").status_code(), DENIED, "neither grants delete");
+    assert_eq!(
+        run_multi(c.clone(), alice.clone(), "list_items").status_code(),
+        ALLOWED,
+        "from account_type"
+    );
+    assert_eq!(
+        run_multi(c.clone(), alice.clone(), "create_item").status_code(),
+        ALLOWED,
+        "from user rule"
+    );
+    assert_eq!(
+        run_multi(c, alice, "delete_item").status_code(),
+        DENIED,
+        "neither grants delete"
+    );
 }
 
 #[test]
@@ -375,7 +540,11 @@ fn multi_claim_deny_wins_across_attributes() {
     // carol is in the all-access architects group, but the deny on her preferred_username wins.
     let c = cfg_uc7_multi();
     let carol = serde_json::json!({"groups":["sd-architects"],"account_type":["human"],"preferred_username":["carol.quarantined"]});
-    assert_eq!(run_multi(c.clone(), carol, "get_item").status_code(), DENIED, "deny-wins kill-switch");
+    assert_eq!(
+        run_multi(c.clone(), carol, "get_item").status_code(),
+        DENIED,
+        "deny-wins kill-switch"
+    );
     // a non-quarantined architect still gets through
     let bruno = serde_json::json!({"groups":["sd-architects"],"preferred_username":["bruno.lima"]});
     assert_eq!(run_multi(c, bruno, "delete_item").status_code(), ALLOWED);
@@ -385,5 +554,8 @@ fn multi_claim_deny_wins_across_attributes() {
 fn multi_claim_absent_attribute_is_clean_deny() {
     // a token with NONE of the configured claims -> denied by default (no eval error from the `has` guards).
     let c = cfg_uc7_multi();
-    assert_eq!(run_multi(c, serde_json::json!({"some_other_claim":["x"]}), "get_item").status_code(), DENIED);
+    assert_eq!(
+        run_multi(c, serde_json::json!({"some_other_claim":["x"]}), "get_item").status_code(),
+        DENIED
+    );
 }
