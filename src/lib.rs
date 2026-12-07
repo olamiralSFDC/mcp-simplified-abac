@@ -163,6 +163,23 @@ impl Settings {
             }
         }
 
+        // Collision check: if two different claim paths share the same last segment they would map to
+        // the same Cedar attribute key and silently merge their values. Catch this at config load time.
+        {
+            use std::collections::HashMap;
+            let mut key_to_path: HashMap<String, String> = HashMap::new();
+            for path in &claim_paths {
+                let key = claim_key_of(path);
+                if let Some(existing) = key_to_path.get(&key) {
+                    return Err(anyhow!(
+                        "Claim paths '{}' and '{}' both map to Cedar attribute key '{}'. Use distinct final path segments.",
+                        existing, path, key
+                    ));
+                }
+                key_to_path.insert(key, path.clone());
+            }
+        }
+
         let enforce = match config.enforcement.as_deref().unwrap_or("enforce") {
             "enforce" => true,
             "observe" => false,
@@ -987,5 +1004,33 @@ mod tests {
             "tools/call",
             "delete_item"
         ));
+
+    }
+
+    // ---- collision detection: two claim paths with the same last segment ----
+    #[test]
+    fn colliding_claim_paths_fail_at_config_load() {
+        // "claims.roles" and "realm_access.roles" both end in "roles" -> Cedar key "roles" collides.
+        let err = Settings::from(&cfg_claims(vec![
+            claim_block(
+                "claims.roles",
+                vec![rc("reader", "allow", "specific", Some("get_item"), None)],
+            ),
+            claim_block(
+                "realm_access.roles",
+                vec![rc("admin", "allow", "all", None, None)],
+            ),
+        ]))
+        .err().expect("expected Err");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("roles"),
+            "error message should mention the colliding key; got: {msg}"
+        );
+        assert!(
+            msg.contains("claims.roles") && msg.contains("realm_access.roles"),
+            "error message should name both conflicting paths; got: {msg}"
+        );
+
     }
 }
