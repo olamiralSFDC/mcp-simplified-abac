@@ -257,6 +257,8 @@ enum McpRequest {
     Call(String),
     /// `tools/list` — let it through, but filter the RESPONSE to the caller's permitted tools.
     List,
+    /// JSON-RPC batch array — denied fail-closed (we cannot partially allow a batch).
+    Batch,
     /// Anything else (initialize, etc.) — not gated, not filtered.
     Other,
 }
@@ -266,6 +268,11 @@ fn classify_request(body: &[u8]) -> McpRequest {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
         return McpRequest::Other;
     };
+    // JSON-RPC 2.0 batch: top-level array. Fail-closed — we cannot partially allow a batch, so
+    // the entire request is denied regardless of whether any element is a tools/call.
+    if v.is_array() {
+        return McpRequest::Batch;
+    }
     match v.get("method").and_then(|m| m.as_str()) {
         Some("tools/call") => v
             .get("params")
@@ -415,6 +422,18 @@ async fn request_filter(rs: RequestState, auth: &Authentication, s: &Settings) -
         }
         // tools/list: pass upstream, filter the response (enforce mode only — observe shows all).
         McpRequest::List if s.enforce => Flow::Continue(Some(claims)),
+        // batch: fail-closed — cannot partially allow a JSON-RPC batch array.
+        McpRequest::Batch if s.enforce => {
+            logger::warn!("MCP ABAC DENIED: JSON-RPC batch request rejected (fail-closed)");
+            Flow::Break(
+                Response::new(s.reject_status)
+                    .with_headers(vec![(
+                        "Content-Type".to_string(),
+                        "application/json".to_string(),
+                    )])
+                    .with_body(deny_body("batch_not_permitted")),
+            )
+        }
         _ => Flow::Continue(None),
     }
 }
@@ -603,6 +622,24 @@ mod tests {
             classify_request(br#"not json"#),
             McpRequest::Other
         ));
+    }
+
+    #[test]
+    fn batch_with_tools_call_classifies_as_batch() {
+        // A JSON-RPC batch array containing a tools/call must be classified as Batch, not Other.
+        // Previously this was classified as Other and bypassed enforcement (issue #1).
+        let b = br#"[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_item","arguments":{}}}]"#;
+        assert!(matches!(classify_request(b), McpRequest::Batch));
+    }
+
+    #[test]
+    fn non_json_body_classifies_as_other_not_batch() {
+        // Non-JSON bodies are not MCP — they must pass through as Other, not be denied as Batch.
+        assert!(matches!(
+            classify_request(b"not json at all"),
+            McpRequest::Other
+        ));
+        assert!(matches!(classify_request(b""), McpRequest::Other));
     }
 
     // ---- tools/list response filtering (via the Cedar engine) ----
