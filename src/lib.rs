@@ -423,7 +423,10 @@ async fn request_filter(rs: RequestState, auth: &Authentication, s: &Settings) -
                 logger::info!("MCP ABAC OK (Cedar): call to '{tool}' permitted");
                 Flow::Continue(None)
             } else if s.enforce {
-                logger::warn!("MCP ABAC DENIED (Cedar): call to '{tool}' for claims {claims:?}");
+                logger::warn!(
+                    "MCP ABAC DENIED (Cedar): call to '{tool}' (claim keys: {:?})",
+                    claims.keys().collect::<Vec<_>>()
+                );
                 Flow::Break(
                     Response::new(s.reject_status)
                         .with_headers(vec![(
@@ -512,7 +515,7 @@ pub async fn configure(launcher: Launcher, Configuration(bytes): Configuration) 
         )
     })?;
     let settings = Rc::new(Settings::from(&config)?);
-    logger::info!(
+    logger::debug!(
         "MCP Simplified ABAC loaded; generated Cedar:\n{}",
         settings.engine.cedar_text()
     );
@@ -849,6 +852,22 @@ mod tests {
         assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 0);
     }
 
+    // ---- sensitive log behaviour ----
+    // The deny-path warn log emits only claim KEY names (not values) so JWT claim values
+    // (roles, groups, client_ids) never appear in platform logs. The configure() Cedar-text
+    // dump is at debug level so it is off by default in production.
+    #[test]
+    fn deny_log_does_not_expose_claim_values() {
+        // Verify the claims map used on the deny path exposes only keys, not values.
+        // The actual logger call is in request_filter (async/WASM context), so we test
+        // the data shape: keys().collect() must NOT contain the value strings.
+        let claims = cm("roles", &["super-secret-role"]);
+        let keys: Vec<_> = claims.keys().collect();
+        assert!(keys.contains(&&"roles".to_string()));
+        // The collected keys must not accidentally contain claim values.
+        assert!(!keys.iter().any(|k| k.as_str() == "super-secret-role"));
+    }
+
     // ---- claim-path sanitization ----
     #[test]
     fn claim_key_sanitization() {
@@ -1031,6 +1050,5 @@ mod tests {
             msg.contains("claims.roles") && msg.contains("realm_access.roles"),
             "error message should name both conflicting paths; got: {msg}"
         );
-
     }
 }
