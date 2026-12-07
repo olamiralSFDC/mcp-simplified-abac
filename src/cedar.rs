@@ -47,10 +47,8 @@ fn roles_path(claim_key: &str) -> String {
 
 /// `(resource == Tool::"a" || resource == Tool::"b")` for a non-empty tool list.
 fn resource_match(tools: &[String]) -> String {
-    let parts: Vec<String> = tools
-        .iter()
-        .map(|t| format!("resource == Tool::\"{}\"", esc(t)))
-        .collect();
+    let parts: Vec<String> =
+        tools.iter().map(|t| format!("resource == Tool::\"{}\"", esc(t))).collect();
     format!("({})", parts.join(" || "))
 }
 
@@ -70,9 +68,7 @@ fn rules_for(rule: &Rule) -> Vec<String> {
     match (rule.allow, rule.all) {
         (true, true) => {
             if rule.except.is_empty() {
-                out.push(format!(
-                    "permit(principal, {call}, resource) when {{ {contains} }};"
-                ));
+                out.push(format!("permit(principal, {call}, resource) when {{ {contains} }};"));
             } else {
                 out.push(format!(
                     "permit(principal, {call}, resource) when {{ {contains} }} unless {{ {} }};",
@@ -86,9 +82,7 @@ fn rules_for(rule: &Rule) -> Vec<String> {
         )),
         (false, true) => {
             if rule.except.is_empty() {
-                out.push(format!(
-                    "forbid(principal, {call}, resource) when {{ {contains} }};"
-                ));
+                out.push(format!("forbid(principal, {call}, resource) when {{ {contains} }};"));
             } else {
                 // "deny all EXCEPT X,Y" = only X,Y allowed for this role: HARD-forbid everything but
                 // the carve-out, AND permit the carve-out (Cedar is deny-by-default, so the forbid
@@ -108,9 +102,7 @@ fn rules_for(rule: &Rule) -> Vec<String> {
                 "forbid(principal, {call}, resource) when {{ {contains} && {} }};",
                 resource_match(&rule.tools)
             ));
-            out.push(format!(
-                "permit(principal, {call}, resource) when {{ {contains} }};"
-            ));
+            out.push(format!("permit(principal, {call}, resource) when {{ {contains} }};"));
         }
     }
     out
@@ -261,19 +253,12 @@ impl Engine {
             Ok(r) => r,
             Err(_) => return false,
         };
-        let req = match Request::new(
-            principal_uid,
-            action_uid,
-            resource_uid,
-            Context::empty(),
-            None,
-        ) {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        let resp = self
-            .authorizer
-            .is_authorized(&req, &self.policies, &entities);
+        let req =
+            match Request::new(principal_uid, action_uid, resource_uid, Context::empty(), None) {
+                Ok(r) => r,
+                Err(_) => return false,
+            };
+        let resp = self.authorizer.is_authorized(&req, &self.policies, &entities);
         resp.decision() == Decision::Allow
     }
 }
@@ -300,16 +285,8 @@ mod tests {
             role: role.into(),
             allow: effect == "allow",
             all: scope == "all",
-            tools: tools
-                .split(',')
-                .filter(|t| !t.is_empty())
-                .map(String::from)
-                .collect(),
-            except: except
-                .split(',')
-                .filter(|t| !t.is_empty())
-                .map(String::from)
-                .collect(),
+            tools: tools.split(',').filter(|t| !t.is_empty()).map(String::from).collect(),
+            except: except.split(',').filter(|t| !t.is_empty()).map(String::from).collect(),
         }
     }
 
@@ -319,10 +296,7 @@ mod tests {
 
     /// Build a claims map carrying `roles` under the default "roles" key (legacy-style tests).
     fn r(roles: &[&str]) -> HashMap<String, Vec<String>> {
-        HashMap::from([(
-            "roles".to_string(),
-            roles.iter().map(|s| s.to_string()).collect(),
-        )])
+        HashMap::from([("roles".to_string(), roles.iter().map(|s| s.to_string()).collect())])
     }
 
     /// Build a claims map from (claim_key, values) pairs (multi-claim tests).
@@ -336,13 +310,7 @@ mod tests {
     // ---- generation grammar ----
     #[test]
     fn allow_specific_grammar() {
-        let c = rules_for(&rule(
-            "reader",
-            "allow",
-            "specific",
-            "get_item,list_items",
-            "",
-        ));
+        let c = rules_for(&rule("reader", "allow", "specific", "get_item,list_items", ""));
         assert_eq!(c[0],
             "permit(principal, action == Action::\"tools/call\", resource) when { principal.properties.claims has roles && principal.properties.claims.roles.contains(\"reader\") && (resource == Tool::\"get_item\" || resource == Tool::\"list_items\") };");
     }
@@ -374,13 +342,7 @@ mod tests {
     // ---- real Cedar engine decisions ----
     #[test]
     fn reader_allow_specific() {
-        let e = engine(vec![rule(
-            "reader",
-            "allow",
-            "specific",
-            "get_item,list_items",
-            "",
-        )]);
+        let e = engine(vec![rule("reader", "allow", "specific", "get_item,list_items", "")]);
         assert!(e.allows(&r(&["reader"]), "tools/call", "get_item"));
         assert!(e.allows(&r(&["reader"]), "tools/call", "list_items"));
         assert!(!e.allows(&r(&["reader"]), "tools/call", "create_item"));
@@ -416,11 +378,7 @@ mod tests {
             rule("poweruser", "allow", "all", "", ""),
             rule("restricted", "deny", "specific", "delete_item", ""),
         ]);
-        assert!(!e.allows(
-            &r(&["poweruser", "restricted"]),
-            "tools/call",
-            "delete_item"
-        ));
+        assert!(!e.allows(&r(&["poweruser", "restricted"]), "tools/call", "delete_item"));
         assert!(e.allows(&r(&["poweruser", "restricted"]), "tools/call", "get_item"));
     }
 
@@ -444,51 +402,17 @@ mod tests {
     fn multi_claim_each_attribute_gates_independently() {
         let e = engine(vec![
             rule_c("groups", "sd-architects", "allow", "all", "", ""),
-            rule_c(
-                "client_id",
-                "payments-ui",
-                "allow",
-                "specific",
-                "get_item,create_item",
-                "",
-            ),
-            rule_c(
-                "account_type",
-                "human",
-                "allow",
-                "specific",
-                "get_item,list_items",
-                "",
-            ),
+            rule_c("client_id", "payments-ui", "allow", "specific", "get_item,create_item", ""),
+            rule_c("account_type", "human", "allow", "specific", "get_item,list_items", ""),
         ]);
         // a caller presenting groups=sd-architects → all tools
-        assert!(e.allows(
-            &claims(&[("groups", &["sd-architects"])]),
-            "tools/call",
-            "delete_item"
-        ));
+        assert!(e.allows(&claims(&[("groups", &["sd-architects"])]), "tools/call", "delete_item"));
         // a caller presenting client_id=payments-ui → only get/create
-        assert!(e.allows(
-            &claims(&[("client_id", &["payments-ui"])]),
-            "tools/call",
-            "create_item"
-        ));
-        assert!(!e.allows(
-            &claims(&[("client_id", &["payments-ui"])]),
-            "tools/call",
-            "list_items"
-        ));
+        assert!(e.allows(&claims(&[("client_id", &["payments-ui"])]), "tools/call", "create_item"));
+        assert!(!e.allows(&claims(&[("client_id", &["payments-ui"])]), "tools/call", "list_items"));
         // a caller presenting account_type=human → get/list only
-        assert!(e.allows(
-            &claims(&[("account_type", &["human"])]),
-            "tools/call",
-            "list_items"
-        ));
-        assert!(!e.allows(
-            &claims(&[("account_type", &["human"])]),
-            "tools/call",
-            "create_item"
-        ));
+        assert!(e.allows(&claims(&[("account_type", &["human"])]), "tools/call", "list_items"));
+        assert!(!e.allows(&claims(&[("account_type", &["human"])]), "tools/call", "create_item"));
     }
 
     #[test]
@@ -496,14 +420,7 @@ mod tests {
         // one token carrying account_type=human AND groups=sd-everyone → union of the two allows.
         let e = engine(vec![
             rule_c("account_type", "human", "allow", "specific", "get_item", ""),
-            rule_c(
-                "groups",
-                "sd-everyone",
-                "allow",
-                "specific",
-                "list_items",
-                "",
-            ),
+            rule_c("groups", "sd-everyone", "allow", "specific", "list_items", ""),
         ]);
         let tok = claims(&[("account_type", &["human"]), ("groups", &["sd-everyone"])]);
         assert!(e.allows(&tok, "tools/call", "get_item")); // from account_type
@@ -518,10 +435,7 @@ mod tests {
             rule_c("groups", "sd-architects", "allow", "all", "", ""),
             rule_c("user", "carol.quarantined", "deny", "all", "", ""),
         ]);
-        let carol = claims(&[
-            ("groups", &["sd-architects"]),
-            ("user", &["carol.quarantined"]),
-        ]);
+        let carol = claims(&[("groups", &["sd-architects"]), ("user", &["carol.quarantined"])]);
         assert!(!e.allows(&carol, "tools/call", "get_item"));
         // a different architect (no deny) still gets access
         let bruno = claims(&[("groups", &["sd-architects"]), ("user", &["bruno.lima"])]);
@@ -532,18 +446,7 @@ mod tests {
     fn missing_claim_attribute_is_clean_deny_not_error() {
         // policy references client_id, but the caller's token only has groups → no match, denied
         // (the `has` guard keeps it a clean false rather than a Cedar eval error).
-        let e = engine(vec![rule_c(
-            "client_id",
-            "payments-ui",
-            "allow",
-            "all",
-            "",
-            "",
-        )]);
-        assert!(!e.allows(
-            &claims(&[("groups", &["sd-everyone"])]),
-            "tools/call",
-            "get_item"
-        ));
+        let e = engine(vec![rule_c("client_id", "payments-ui", "allow", "all", "", "")]);
+        assert!(!e.allows(&claims(&[("groups", &["sd-everyone"])]), "tools/call", "get_item"));
     }
 }
