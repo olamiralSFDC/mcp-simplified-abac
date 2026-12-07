@@ -83,6 +83,19 @@ claims:
 - **Fail-closed** — invalid config (bad effect/scope, missing tools for scope=specific) → policy
   refuses to load.
 
+### Effect + scope combinations
+
+| effect | scope | Outcome |
+|---|---|---|
+| `allow` | `all` | Full access to all tools |
+| `allow` | `specific` | Only the named tools |
+| `deny` | `all` | No access to any tool |
+| `deny` | `specific` | Named tools blocked; ALL OTHER TOOLS ALLOWED for that claim value ⚠️ |
+
+> ⚠️ **`deny` + `specific`:** blocks the listed tools but grants implicit access to every other tool
+> for that claim value. This is rarely the intended behaviour. To block ALL tools use `deny` + `all`
+> (scope=all, no exceptTools).
+
 ## Build / test / publish
 
 ```bash
