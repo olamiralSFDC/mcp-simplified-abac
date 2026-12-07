@@ -16,10 +16,11 @@ Form-based per-identity access control for MCP tools — enforced by the embedde
    - [Multiple claim blocks — multi-dimension ABAC](#multiple-claim-blocks--multi-dimension-abac)
    - [Deny-wins kill-switch](#deny-wins-kill-switch)
    - [Safe rollout with observe mode](#safe-rollout-with-observe-mode)
-7. [Scope and limitations](#scope-and-limitations)
-8. [Comparison with native MCP Access Control](#comparison-with-native-mcp-access-control)
-9. [Build and publish](#build-and-publish)
-10. [Troubleshooting](#troubleshooting)
+7. [FAQ](#faq)
+8. [Scope and limitations](#scope-and-limitations)
+9. [Comparison with native MCP Access Control](#comparison-with-native-mcp-access-control)
+10. [Build and publish](#build-and-publish)
+11. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -97,7 +98,7 @@ Each entry in `rules`:
 | `name` | string | Yes | Value matched exactly against the block's claim (e.g. a role name, a group name, a `client_id`). |
 | `effect` | `allow` \| `deny` | Yes | `allow` grants access; `deny` blocks it. A `deny` in any block wins over all allows. |
 | `scope` | `all` \| `specific` | Yes | `all` = every tool (optionally with `exceptTools` carve-out). `specific` = only the tools listed in `tools`. |
-| `tools` | string | When `scope=specific` | Comma-separated tool names, e.g. `"get_item,list_items"`. Required when `scope=specific`; ignored when `scope=all`. |
+| `tools` | string | When `scope=specific` | Comma-separated tool names, e.g. `"get_item,list_items"`. Required when `scope=specific`; ignored when `scope=all`. **NOTE: `deny+specific` also emits a permit for all OTHER tools for that claim value.** This means "block these specific tools, allow the rest." To block ALL tools use `deny+all` (`scope=all`, no `exceptTools`). |
 | `exceptTools` | string | No | Comma-separated carve-out. Only meaningful when `scope=all`. For `allow+all`: the set to **block**. For `deny+all`: the set to still **permit**. |
 
 ### Claim path conventions
@@ -135,7 +136,35 @@ The last segment of the path becomes the Cedar attribute key (e.g. `claims.clien
 | `allow` | `specific` | — | Only the named tools |
 | `deny` | `all` | — | No access to any tool |
 | `deny` | `all` | `"get_item"` | All tools blocked **except** `get_item` |
-| `deny` | `specific` | — | Named tools blocked; rest allowed |
+| `deny` | `specific` | — | Named tools blocked; **ALL OTHER TOOLS ALLOWED** for that claim value ⚠️ |
+
+> ⚠️ **`deny` + `specific`:** blocks only the listed tools but emits an implicit allow for every
+> other tool for that claim value. This is rarely the intended behaviour. To block ALL tools use
+> `deny` + `all` (`scope=all`, no `exceptTools`).
+
+---
+
+## Common pitfalls
+
+### `deny` + `specific` grants access to all unlisted tools
+
+**Symptom:** You add a rule like `{ name: "untrusted-agent", effect: deny, scope: specific, tools: "delete_item" }` expecting the `untrusted-agent` to be blocked from everything except the named tools — but the agent can call every other tool freely.
+
+**Why:** `deny` + `specific` translates to a Cedar `forbid` on the named tools only. The remaining tools fall through to any matching `permit` rule. Because the same rule also emits an implicit `permit` for all other tools for that claim value, those tools are allowed.
+
+**Fix:** Use `deny` + `all` to block every tool for that claim value:
+
+```json
+{ "name": "untrusted-agent", "effect": "deny", "scope": "all" }
+```
+
+If you want to block all tools _except_ a small carve-out, use `deny` + `all` with `exceptTools`:
+
+```json
+{ "name": "limited-agent", "effect": "deny", "scope": "all", "exceptTools": "get_item" }
+```
+
+This blocks all tools and re-permits only `get_item`.
 
 ---
 
@@ -257,6 +286,38 @@ Validate rules against real traffic before enforcing:
 ```
 
 In `observe` mode, the policy logs every decision to the gateway log but allows all calls through. Switch to `enforce` once the decision log confirms the rules behave as expected.
+
+---
+
+## FAQ
+
+### Why does a deny rule also grant access to other tools?
+
+`deny+specific` (`effect=deny`, `scope=specific`) emits a Cedar `forbid` for the listed tools **and** a Cedar `permit` for all other tools for that claim value. This is intentional — it means "block these specific tools, allow the rest."
+
+If you want to block ALL tools for a given claim value, use `deny+all` (`effect=deny`, `scope=all`, no `exceptTools`). To block all tools except a small set, use `deny+all` with `exceptTools` listing the tools that should still be permitted.
+
+### What is the difference between this policy and the native MCP Access Control policy?
+
+Both use the same embedded Cedar engine and enforce the same Cedar semantics. The difference is in how rules are expressed:
+
+| | MCP Simplified ABAC | Native MCP Access Control |
+|---|---|---|
+| **Rule authoring** | Form-based claim blocks (no Cedar knowledge required) | Hand-written Cedar policy text |
+| **Logic across claims** | OR across blocks — allows from multiple blocks are unioned | Full Cedar AND/OR logic within a single policy |
+| **Connected mode required** | No — works in local/unmanaged mode | Yes — requires connected/managed mode |
+
+**When to choose this policy:** You need per-identity tool gating quickly, your rules are expressible as "claim value X gets tool scope Y," and you don't need AND-logic across different claim dimensions in a single rule.
+
+**When to use the native policy:** You need AND-logic (e.g. "caller must have `role=admin` AND `account_type=service`") or other advanced Cedar constructs.
+
+See the [MCP Access Control policy documentation](https://docs.mulesoft.com/gateway/policies-included-mcp-access-control) for details on the native policy.
+
+### What authentication policy must be applied before this one?
+
+**JWT Validation** (Omni version, applied at order 1 in the policy chain) must run before this policy. It validates the inbound JWT and writes the decoded claims into `principal.properties.claims.*`. Without it, no claim data is available and every call is denied.
+
+See the [JWT Validation policy documentation](https://docs.mulesoft.com/gateway/policies-included-jwt-validation) for configuration details.
 
 ---
 

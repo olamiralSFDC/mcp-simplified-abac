@@ -67,6 +67,9 @@ spec:
                     REQUIRED. "allow" grants access to the tools in scope; "deny" blocks them. The union
                     of allows applies across all rules and blocks, but a matching deny always wins
                     (deny-by-default: a caller matching no rule is denied).
+                    NOTE: effect=deny + scope=specific blocks the listed tools but emits an implicit
+                    allow for all other tools for that claim value. If the intent is to block ALL tools,
+                    use scope=all instead.
                 scope:
                   type: string
                   title: Scope (all / specific)
@@ -76,6 +79,9 @@ spec:
                   description: >-
                     REQUIRED. "all" = every tool (use "Except tools" to carve some out). "specific" =
                     only the tools listed in "Tools" (which then becomes REQUIRED).
+                    NOTE: effect=deny + scope=specific blocks the listed tools but emits an implicit
+                    allow for all other tools for that claim value. If the intent is to block ALL tools,
+                    use scope=all instead.
                 tools:
                   type: string
                   title: Tools (required when scope = specific)
@@ -84,6 +90,9 @@ spec:
                     specific; IGNORED when scope = all (use "Except tools" instead). For
                     effect=allow+specific these are the only allowed tools; for effect=deny+specific
                     these are the blocked tools (the rest are allowed).
+                    NOTE: deny+specific also emits a permit for all OTHER tools for that claim value.
+                    This means "block these specific tools, allow the rest." To block ALL tools use
+                    deny+all (scope=all, no exceptTools).
                 exceptTools:
                   type: string
                   title: Except tools (only applies when scope = all)
