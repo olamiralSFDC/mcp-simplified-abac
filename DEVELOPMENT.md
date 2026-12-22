@@ -207,7 +207,7 @@ cargo +1.97.0 llvm-cov --all-targets \
     --ignore-filename-regex 'src/generated/.*|tests/.*'
 
 # Build WASM + GCL artifacts
-make build
+make build-local GROUP_ID=<your Anypoint org id>   # plain `make build` fails on the group_id placeholder
 
 # Publish dev snapshot
 make publish --client_id $ANYPOINT_CLIENT_ID --client_secret $ANYPOINT_CLIENT_SECRET
