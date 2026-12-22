@@ -375,8 +375,9 @@ An **empty body passes** in both modes: a `GET` opens the Streamable HTTP SSE st
 ### Commands
 
 ```bash
-# Build (compiles to WASM, generates definition + implementation GCL)
-make build
+# Build (compiles to WASM, generates definition + implementation GCL).
+# Cargo.toml ships a placeholder group_id; build-local substitutes your org id and restores the file.
+make build-local GROUP_ID=<your Anypoint org id>
 
 # Run tests (unit + pdk-unit integration, no gateway required)
 cargo +1.97.0 test
@@ -409,4 +410,8 @@ Apply the **definition** asset in API Manager, not the `-flex` implementation as
 | Policy refuses to load ("Launch Error") | Invalid configuration: missing rules, `scope=specific` with no `tools`, unrecognized `effect`/`scope` value. | Check the gateway log for the specific compile error. |
 | Allowed call returns 404 | Upstream path issue. | Verify the MCP proxy path includes a trailing slash (e.g. `/mcp/`). |
 | Denial returns JSON-RPC `-32008` in HTTP 200 | The native MCP Attribute-Based Access Control policy is answering, not this one. | Confirm this policy is enabled and the native policy is not also applied. |
+| Valid-looking `tools/call` denied with `reason":"invalid_tool_call"` | `params.name` is missing or not a string. | Fix the client; the policy cannot authorize a call that names no tool. |
+| Batched request denied with `reason":"batch_not_permitted"` | JSON-RPC batches (arrays) are not evaluated per call. | Send each call as its own request. |
+| Request denied with `reason":"unparseable_body"` | Non-empty body that is not a JSON-RPC object/array (garbage, truncated, compressed). | Send uncompressed JSON-RPC. In `observe` mode this is only logged. |
+| Policy refuses to load with "Invalid rejectStatusCode" | `rejectStatusCode` outside 400-599. | Use a value in 400-599 (default 403). |
 | Config change does not take effect immediately | The gateway polls for config updates. | Wait ~15–30 seconds after saving and retry. |
