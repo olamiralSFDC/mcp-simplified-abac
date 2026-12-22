@@ -6,9 +6,7 @@ metadata:
     title: MCP Simplified ABAC
     category: MCP
     description: >-
-      Form-based front end to MCP tool ABAC; same Cedar engine as the native MCP Access Control
-      policy, simpler config. Multiple claim blocks (roles, groups, client_id, account type);
-      allows union across blocks; deny in any block wins; deny-by-default.
+      Form-based front end to the native MCP Attribute-Based Access Control policy (same Cedar engine). tools/call and tools/list only; JWT claims only; needs an upstream auth policy. Claim blocks; deny wins; deny-by-default.
     metadata/interfaceScope: api,resource
 spec:
   extends:
@@ -34,7 +32,7 @@ spec:
             description: >-
               Dotted path to this block's claim attribute. Defaults to "claims.roles" — the convention
               the JWT Validation policy uses (the decoded claim set is stored under a `claims` object,
-              which is also what the native MCP Access Control reads as
+              which is also what the native MCP Attribute-Based Access Control reads as
               `principal.properties.claims.roles`). Use other paths for other dimensions, e.g.
               "claims.groups" (AD group), "claims.client_id" (specific app/service/agent),
               "claims.account_type" (human/agent/application/service). The last path segment becomes the
@@ -126,6 +124,9 @@ spec:
     rejectStatusCode:
       type: integer
       default: 403
-      description: HTTP status returned on a denied (enforced) tool call.
+      minimum: 400
+      maximum: 599
+      description: >-
+        HTTP status returned when a request is denied in enforce mode. Must be 400-599 (default 403).
   required:
     - claims

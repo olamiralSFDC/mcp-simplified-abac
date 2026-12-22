@@ -3,23 +3,29 @@
 A MuleSoft Omni Gateway custom policy (Rust → WASM, built with the PDK) that does **per-identity MCP
 tool access control configured through a simple form instead of hand-written Cedar** — but enforced by
 the **real Cedar engine embedded in the policy** (the `cedar-policy` crate). Same engine and grammar as
-the native `mcp-access-control` policy; only the configuration experience differs.
+the native **MCP Attribute-Based Access Control** policy; only the configuration experience differs.
 
-> **Status: built, tested, live-verified.** 55 tests (36 unit including real Cedar engine decisions +
-> 19 pdk-unit integration tests). Compiles to WASM, published to Exchange, validated on a connected
+> **Status: built, tested, live-verified.** 76 tests (48 unit including real Cedar engine decisions +
+> 28 pdk-unit integration tests). Compiles to WASM, published to Exchange, validated on a connected
 > Flex gateway.
 
 ## Choose this policy OR the native Cedar one — not both
 
-This policy and the native **MCP Access Control (Cedar)** serve the same goal: per-identity tool
+This policy and the native **MCP Attribute-Based Access Control** policy serve the same goal: per-identity tool
 control evaluated by the Cedar engine. Choose the native policy if your team is comfortable writing
 Cedar rules; use this policy when you want form-based configuration with no Cedar syntax. Both behave
 identically at runtime — the form is translated to Cedar in-process at config load. Apply one per API
 instance.
 
+**What this policy does NOT cover vs the native one:** only `tools/call` and `tools/list` are gated (no `resources/*` or `prompts/*`); decisions use **JWT claims only** (no IP, header or tier attributes); and it needs an **upstream auth policy** (e.g. JWT Validation) to populate the claims.
+
 The native policy additionally supports logical AND across different attributes in a single rule
 (e.g. "human AND in group architects"). This policy does OR across blocks — any matching block grants;
 a deny in any block wins.
+
+## Fail-closed on requests it cannot evaluate
+
+In `enforce` mode (same `rejectStatusCode`, JSON reason in the body) the policy denies: a `tools/call` with a missing or non-string `params.name` (`invalid_tool_call`), any JSON-RPC batch, whether allowed-only, mixed or empty (`batch_not_permitted`), and any non-empty body that is not a JSON-RPC object or array (`unparseable_body`). In `observe` mode these are logged and passed through. An empty body passes (GET opens the SSE stream, DELETE ends a session). `rejectStatusCode` must be 400-599; other values make the policy fail to load.
 
 ## What it does
 
@@ -104,12 +110,34 @@ rustup toolchain install 1.97.0 && rustup target add --toolchain 1.97.0 wasm32-w
 make setup                        # installs cargo-anypoint + llvm-cov
 
 # test and build
-cargo +1.97.0 test                # 36 unit + 19 integration tests (no gateway needed)
-make build                        # compile to WASM + generate definition/implementation GCL
+cargo +1.97.0 test                # 48 unit + 28 integration tests (no gateway needed)
+make build-local GROUP_ID=<your Anypoint org id>   # compile to WASM + generate definition/implementation GCL
 
 # publish to Exchange (requires authenticated anypoint-cli-v4)
 make release                      # publish a release version
 ```
+
+> **`group_id` placeholder.** `Cargo.toml` ships `[package.metadata.anypoint] group_id = "<YOUR_ANYPOINT_ORG_ID>"`
+> and never contains a real org id. The Anypoint CLI rejects the placeholder ("Invalid group-id"), so in a clean
+> clone a plain `make build` fails by design. `make build-local GROUP_ID=<org-id>` substitutes your org id for the
+> build and restores `Cargo.toml` afterwards (never commit your org id). The Policy-for-Agents (P4A) catalog
+> build supplies the publishing organization itself, so no change is needed for submission.
+
+**Minimum runtime.** The generated implementation metadata (`target/implementation/metadata.yaml`, PDK 1.11.0,
+cargo-anypoint 1.11.0) declares:
+
+```yaml
+#%Policy Implementation 1.0
+name: MCP Simplified ABAC flex
+technology: flexGateway
+minRuntimeVersion: 1.6.1
+```
+
+`1.6.1` is the value emitted by the official toolchain for PDK 1.11 projects. The policy has been exercised on
+Flex Gateway 1.13.0 (`FLEX_IMAGE` in the Makefile); it has not been run on older runtimes between 1.6.1 and 1.13.0.
+`PDK_COMPATIBILITY_VERSION` in the Makefile is 1.11.0, aligned with the PDK dependency (any value >= 1.4.0 selects
+the same implementation-asset-id scheme, so the generated asset name is unchanged: `mcp-simplified-abac-flex-v1-3`
+for 1.3.x).
 
 Apply the policy to your MCP API instance in API Manager: add the **definition** asset
 (`mcp-simplified-abac`) — not the `-flex` implementation asset. JWT Validation must be applied
@@ -137,6 +165,6 @@ before this policy (order 1) so that `principal.properties.claims.*` is populate
 
 ## Official docs
 
-- MCP Access Control (Cedar) — https://docs.mulesoft.com/gateway/latest/policies-included-mcp-attribute-access-control
+- MCP Attribute-Based Access Control (native) — https://docs.mulesoft.com/gateway/latest/policies-included-mcp-attribute-access-control
 - Custom policies on Omni Gateway — https://docs.mulesoft.com/gateway/latest/policies-custom-overview
 - PDK — https://docs.mulesoft.com/pdk/latest/policies-pdk-overview

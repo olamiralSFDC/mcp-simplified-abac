@@ -1,4 +1,6 @@
-export PDK_COMPATIBILITY_VERSION = 1.4.0
+# Compatibility baseline for cargo-anypoint (>= 1.4 selects the current implementation-asset-id scheme).
+# Aligned with the PDK version in Cargo.toml (1.11.x).
+export PDK_COMPATIBILITY_VERSION = 1.11.0
 TARGET                	:= wasm32-wasip1
 TARGET_DIR            	:= target/$(TARGET)/release
 CARGO_ANYPOINT        	:= cargo-anypoint
@@ -35,6 +37,14 @@ setup: install-cargo-anypoint install-llvm-cov ## Setup Cargo Anypoint to build,
 playground/config/registration.yaml tests/config/registration.yaml: ## Generate a disconnected registration.yaml from the local flex gateway
 	docker image pull $(FLEX_IMAGE)
 	docker run --rm --entrypoint flexctl -v "$(CURDIR)/$(@D)":/registration $(FLEX_IMAGE) registration create --mode disconnected --output-directory=/registration testing-flex
+
+.PHONY: build-local
+build-local: ## Build in a clean clone: make build-local GROUP_ID=<your Anypoint org id> (Cargo.toml is restored afterwards)
+	@test -n "$(GROUP_ID)" || { echo "usage: make build-local GROUP_ID=<your Anypoint organization id>"; exit 1; }
+	@cp Cargo.toml Cargo.toml.orig
+	@trap 'mv Cargo.toml.orig Cargo.toml' EXIT INT TERM; \
+	  sed 's|<YOUR_ANYPOINT_ORG_ID>|$(GROUP_ID)|' Cargo.toml.orig > Cargo.toml; \
+	  $(MAKE) build
 
 .PHONY: build
 build: build-asset-files ## Build the policy definition and implementation

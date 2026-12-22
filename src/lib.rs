@@ -70,6 +70,16 @@ fn claim_key_of(claim_path: &str) -> String {
     last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
 
+/// `rejectStatusCode` must be an HTTP error status (4xx/5xx): a 2xx/3xx "deny" would look like
+/// success to the client, and values outside 100-599 are not valid statuses at all.
+fn validate_reject_status(code: i64) -> Result<u32> {
+    if (400..=599).contains(&code) {
+        Ok(code as u32)
+    } else {
+        Err(anyhow!("Invalid rejectStatusCode {code}: must be between 400 and 599"))
+    }
+}
+
 /// Split a comma-separated tool list into trimmed, non-empty names.
 fn split_tools(s: Option<&String>) -> Vec<String> {
     s.map(|v| v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
@@ -178,7 +188,7 @@ impl Settings {
             claim_paths,
             engine,
             enforce,
-            reject_status: config.reject_status_code.unwrap_or(403) as u32,
+            reject_status: validate_reject_status(config.reject_status_code.unwrap_or(403))?,
             cross_checked: std::cell::Cell::new(false),
         })
     }
@@ -260,19 +270,33 @@ enum McpRequest {
     List,
     /// JSON-RPC batch array — denied fail-closed (we cannot partially allow a batch).
     Batch,
-    /// Anything else (initialize, etc.) — not gated, not filtered.
+    /// `tools/call` whose tool name cannot be extracted (`params` or `params.name` missing, or not a
+    /// string) — the policy cannot evaluate it, so it is denied fail-closed.
+    MalformedCall,
+    /// A non-empty body that is not a JSON-RPC object or array (unparseable, compressed, or a bare
+    /// scalar). The upstream may parse it differently from this policy, so it is denied fail-closed.
+    NotJsonRpc,
+    /// Anything else (initialize, notifications, etc.) and bodyless requests (GET/DELETE on the
+    /// Streamable HTTP endpoint) — not gated, not filtered.
     Other,
 }
 
 /// Classify an MCP JSON-RPC request body.
 fn classify_request(body: &[u8]) -> McpRequest {
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+    // Bodyless requests (GET to open the SSE stream, DELETE to end a session) carry no JSON-RPC.
+    if body.is_empty() {
         return McpRequest::Other;
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return McpRequest::NotJsonRpc;
     };
     // JSON-RPC 2.0 batch: top-level array. Fail-closed — we cannot partially allow a batch, so
     // the entire request is denied regardless of whether any element is a tools/call.
     if v.is_array() {
         return McpRequest::Batch;
+    }
+    if !v.is_object() {
+        return McpRequest::NotJsonRpc;
     }
     match v.get("method").and_then(|m| m.as_str()) {
         Some("tools/call") => v
@@ -280,7 +304,7 @@ fn classify_request(body: &[u8]) -> McpRequest {
             .and_then(|p| p.get("name"))
             .and_then(|n| n.as_str())
             .map(|t| McpRequest::Call(t.to_string()))
-            .unwrap_or(McpRequest::Other),
+            .unwrap_or(McpRequest::MalformedCall),
         Some("tools/list") => McpRequest::List,
         _ => McpRequest::Other,
     }
@@ -293,6 +317,7 @@ const EMPTY_TOOLS_LIST: &[u8] = br#"{"jsonrpc":"2.0","id":null,"result":{"tools"
 /// Returns `true` when the response MUST NOT be JSON-filtered because:
 /// - `content-type` is `text/event-stream` (SSE), or
 /// - `content-encoding` is present (gzip / br / deflate / etc.).
+///
 /// In both cases the raw bytes cannot be treated as plain JSON.
 fn should_skip_filtering(content_type: Option<&str>, content_encoding: Option<&str>) -> bool {
     if content_encoding.is_some() {
@@ -388,6 +413,24 @@ fn deny_body(code: &str) -> String {
 /// `None` => nothing to do on the response.
 type ReqOut = Option<std::collections::HashMap<String, Vec<String>>>;
 
+/// Fail-closed deny response (same status / JSON shape for every enforced rejection).
+fn deny_response(s: &Settings, code: &str) -> Response {
+    Response::new(s.reject_status)
+        .with_headers(vec![("Content-Type".to_string(), "application/json".to_string())])
+        .with_body(deny_body(code))
+}
+
+/// Reject a request the policy cannot evaluate: denied in enforce mode, logged and passed in observe.
+fn reject_unevaluable(s: &Settings, what: &str, code: &str) -> Flow<ReqOut> {
+    if s.enforce {
+        logger::warn!("MCP ABAC DENIED: {what} (fail-closed)");
+        Flow::Break(deny_response(s, code))
+    } else {
+        logger::warn!("MCP ABAC VIOLATION (observe): {what} would be denied");
+        Flow::Continue(None)
+    }
+}
+
 async fn request_filter(rs: RequestState, auth: &Authentication, s: &Settings) -> Flow<ReqOut> {
     let claims = claims_from_auth(auth, s);
     let body = rs.into_headers_state().await.into_body_state().await.handler().body();
@@ -403,14 +446,7 @@ async fn request_filter(rs: RequestState, auth: &Authentication, s: &Settings) -
                     "MCP ABAC DENIED (Cedar): call to '{tool}' (claim keys: {:?})",
                     claims.keys().collect::<Vec<_>>()
                 );
-                Flow::Break(
-                    Response::new(s.reject_status)
-                        .with_headers(vec![(
-                            "Content-Type".to_string(),
-                            "application/json".to_string(),
-                        )])
-                        .with_body(deny_body("not_permitted")),
-                )
+                Flow::Break(deny_response(s, "not_permitted"))
             } else {
                 logger::warn!("MCP ABAC VIOLATION (observe): call to '{tool}' would be denied");
                 Flow::Continue(None)
@@ -418,18 +454,20 @@ async fn request_filter(rs: RequestState, auth: &Authentication, s: &Settings) -
         }
         // tools/list: pass upstream, filter the response (enforce mode only — observe shows all).
         McpRequest::List if s.enforce => Flow::Continue(Some(claims)),
-        // batch: fail-closed — cannot partially allow a JSON-RPC batch array.
-        McpRequest::Batch if s.enforce => {
-            logger::warn!("MCP ABAC DENIED: JSON-RPC batch request rejected (fail-closed)");
-            Flow::Break(
-                Response::new(s.reject_status)
-                    .with_headers(vec![(
-                        "Content-Type".to_string(),
-                        "application/json".to_string(),
-                    )])
-                    .with_body(deny_body("batch_not_permitted")),
-            )
+        // Requests the policy cannot evaluate are denied fail-closed (observe: log and pass).
+        McpRequest::Batch => reject_unevaluable(
+            s,
+            "JSON-RPC batch request (a batch cannot be partially allowed)",
+            "batch_not_permitted",
+        ),
+        McpRequest::MalformedCall => {
+            reject_unevaluable(s, "tools/call without a string params.name", "invalid_tool_call")
         }
+        McpRequest::NotJsonRpc => reject_unevaluable(
+            s,
+            "request body is not a JSON-RPC object or array",
+            "unparseable_body",
+        ),
         _ => Flow::Continue(None),
     }
 }
@@ -594,7 +632,28 @@ mod tests {
             classify_request(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
             McpRequest::Other
         ));
-        assert!(matches!(classify_request(br#"not json"#), McpRequest::Other));
+        assert!(matches!(
+            classify_request(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+            McpRequest::Other
+        ));
+    }
+
+    #[test]
+    fn classifies_tools_call_without_a_string_name_as_malformed() {
+        for b in [
+            &br#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#[..],
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":null}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":123}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":null}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":["a"]}}"#,
+        ] {
+            assert!(
+                matches!(classify_request(b), McpRequest::MalformedCall),
+                "{}",
+                String::from_utf8_lossy(b)
+            );
+        }
     }
 
     #[test]
@@ -606,10 +665,46 @@ mod tests {
     }
 
     #[test]
-    fn non_json_body_classifies_as_other_not_batch() {
-        // Non-JSON bodies are not MCP — they must pass through as Other, not be denied as Batch.
-        assert!(matches!(classify_request(b"not json at all"), McpRequest::Other));
+    fn non_json_body_classifies_as_not_json_rpc() {
+        // A non-empty body that is not a JSON-RPC object/array is denied (the upstream might parse
+        // it differently from this policy); only a bodyless request is passed through.
+        for b in [
+            &b"not json at all"[..],
+            b"{\"method\":",
+            b"123",
+            b"\"tools/call\"",
+            b" ",
+            b"\x1f\x8b\x08",
+        ] {
+            assert!(matches!(classify_request(b), McpRequest::NotJsonRpc), "{b:?}");
+        }
         assert!(matches!(classify_request(b""), McpRequest::Other));
+    }
+
+    // ---- rejectStatusCode bounds ----
+    #[test]
+    fn reject_status_bounds() {
+        for ok in [400, 403, 429, 599] {
+            assert_eq!(validate_reject_status(ok).unwrap(), ok as u32);
+        }
+        for bad in [-1, 0, 200, 302, 399, 600, 700, i64::MAX, i64::MIN] {
+            assert!(validate_reject_status(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn config_rejects_out_of_range_status_code() {
+        let rules = || vec![claim_block("claims.roles", vec![rc("r", "allow", "all", None, None)])];
+        for bad in [399, 600, -1, 0, 200] {
+            let mut c = cfg_claims(rules());
+            c.reject_status_code = Some(bad);
+            assert!(Settings::from(&c).is_err(), "{bad} must fail at config load");
+        }
+        for good in [400, 599] {
+            let mut c = cfg_claims(rules());
+            c.reject_status_code = Some(good);
+            assert_eq!(Settings::from(&c).unwrap().reject_status, good as u32);
+        }
+        assert_eq!(Settings::from(&cfg_claims(rules())).unwrap().reject_status, 403);
     }
 
     // ---- tools/list response filtering (via the Cedar engine) ----

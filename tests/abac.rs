@@ -10,7 +10,7 @@
 // Run with: cargo +1.97.0 test --test abac
 
 use pdk::authentication::AuthenticationData;
-use pdk_unit::{UnitHttpRequest, UnitHttpResponse, UnitTestBuilder};
+use pdk_unit::{UnitHttpMessage, UnitHttpRequest, UnitHttpResponse, UnitTestBuilder};
 
 /// Build authentication data carrying the given roles (as the JWT Validation policy would).
 fn auth_with_roles(roles: &[&str]) -> AuthenticationData {
@@ -482,4 +482,195 @@ fn multi_claim_absent_attribute_is_clean_deny() {
         run_multi(c, serde_json::json!({"some_other_claim":["x"]}), "get_item").status_code(),
         DENIED
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests the policy cannot evaluate (issues #20, #22): malformed tools/call, JSON-RPC batches,
+// unparseable bodies. Enforce => denied with the configured status; observe => logged and passed.
+// ---------------------------------------------------------------------------------------------
+
+fn cfg_mode(mode: &str, reject_status: u32) -> serde_json::Value {
+    serde_json::json!({
+        "enforcement": mode, "rejectStatusCode": reject_status,
+        "claims": [ { "claim": "roles", "rules": [
+            { "name": "reader", "effect": "allow", "scope": "specific", "tools": "get_item" }
+        ] } ]
+    })
+}
+
+/// POST `body` as the `reader` caller through the wired policy. `None` = bodyless GET.
+fn send_raw(mode: &str, body: Option<&[u8]>) -> UnitHttpResponse {
+    let mut test = UnitTestBuilder::default()
+        .with_config(cfg_mode(mode, 403).to_string())
+        .with_http_upstream_from_authority("backend", |_r: UnitHttpRequest| {
+            UnitHttpResponse::new(ALLOWED)
+        })
+        .with_entrypoint(mcp_simplified_abac::configure);
+    let mut req = UnitHttpRequest::custom(if body.is_some() { "POST" } else { "GET" })
+        .with_path("/mcp/")
+        .with_authentication_data(auth_with_roles(&["reader"]));
+    if let Some(b) = body {
+        req = req.with_header("content-type", "application/json").with_body(b.to_vec());
+    }
+    test.request(req)
+}
+
+fn deny_reason(resp: &UnitHttpResponse) -> String {
+    let v: serde_json::Value = serde_json::from_slice(resp.body()).expect("deny body is JSON");
+    assert_eq!(v["error"], "mcp_access_denied");
+    v["reason"].as_str().unwrap_or_default().to_string()
+}
+
+const CALL_ALLOWED: &str =
+    r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_item"}}"#;
+const CALL_DENIED: &str =
+    r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_item"}}"#;
+
+#[test]
+fn malformed_tools_call_is_denied_in_enforce_and_passed_in_observe() {
+    for body in [
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":null}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":123}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":null}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":["get_item"]}}"#,
+    ] {
+        let denied = send_raw("enforce", Some(body.as_bytes()));
+        assert_eq!(denied.status_code(), DENIED, "enforce must deny: {body}");
+        assert_eq!(deny_reason(&denied), "invalid_tool_call");
+        assert_eq!(send_raw("observe", Some(body.as_bytes())).status_code(), ALLOWED, "{body}");
+    }
+}
+
+#[test]
+fn well_formed_calls_are_unaffected_by_the_malformed_guard() {
+    assert_eq!(send_raw("enforce", Some(CALL_ALLOWED.as_bytes())).status_code(), ALLOWED);
+    assert_eq!(send_raw("enforce", Some(CALL_DENIED.as_bytes())).status_code(), DENIED);
+}
+
+#[test]
+fn json_rpc_batches_are_denied_in_enforce_and_passed_in_observe() {
+    let allowed_only = format!("[{CALL_ALLOWED}]");
+    let denied_only = format!("[{CALL_DENIED}]");
+    let mixed = format!("[{CALL_ALLOWED},{CALL_DENIED}]");
+    for (label, body) in [
+        ("allowed-only", allowed_only.as_str()),
+        ("denied-only", denied_only.as_str()),
+        ("mixed", mixed.as_str()),
+        ("empty", "[]"),
+    ] {
+        let denied = send_raw("enforce", Some(body.as_bytes()));
+        assert_eq!(denied.status_code(), DENIED, "enforce must deny the {label} batch");
+        assert_eq!(deny_reason(&denied), "batch_not_permitted", "{label}");
+        assert_eq!(
+            send_raw("observe", Some(body.as_bytes())).status_code(),
+            ALLOWED,
+            "observe passes the {label} batch"
+        );
+    }
+}
+
+#[test]
+fn unparseable_bodies_are_denied_in_enforce_and_passed_in_observe() {
+    for body in [
+        &b"garbage"[..],
+        b"{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\"",
+        b"123",
+        b"\"tools/call\"",
+        b"   ",
+        b"\x1f\x8b\x08\x00",
+    ] {
+        let denied = send_raw("enforce", Some(body));
+        assert_eq!(denied.status_code(), DENIED, "enforce must deny {body:?}");
+        assert_eq!(deny_reason(&denied), "unparseable_body");
+        assert_eq!(send_raw("observe", Some(body)).status_code(), ALLOWED, "{body:?}");
+    }
+}
+
+#[test]
+fn bodyless_and_non_tool_requests_still_pass_in_enforce() {
+    // GET (open SSE stream) / DELETE (end session) carry no JSON-RPC body.
+    assert_eq!(send_raw("enforce", None).status_code(), ALLOWED, "bodyless GET");
+    for body in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#,
+    ] {
+        assert_eq!(send_raw("enforce", Some(body.as_bytes())).status_code(), ALLOWED, "{body}");
+    }
+}
+
+#[test]
+fn rejection_uses_the_configured_status_code() {
+    let mut test = UnitTestBuilder::default()
+        .with_config(cfg_mode("enforce", 429).to_string())
+        .with_http_upstream_from_authority("backend", |_r: UnitHttpRequest| {
+            UnitHttpResponse::new(ALLOWED)
+        })
+        .with_entrypoint(mcp_simplified_abac::configure);
+    let req = UnitHttpRequest::custom("POST")
+        .with_path("/mcp/")
+        .with_body(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#)
+        .with_authentication_data(auth_with_roles(&["reader"]));
+    assert_eq!(test.request(req).status_code(), 429);
+}
+
+// ---------------------------------------------------------------------------------------------
+// tools/list response leg, end to end: filtered JSON, and fail-closed for SSE / compressed bodies.
+// ---------------------------------------------------------------------------------------------
+
+const UPSTREAM_TOOLS: &str =
+    r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"get_item"},{"name":"delete_item"}]}}"#;
+
+fn tools_list(upstream: UnitHttpResponse) -> UnitHttpResponse {
+    let mut test = UnitTestBuilder::default()
+        .with_config(cfg_mode("enforce", 403).to_string())
+        .with_backend(move |_r: UnitHttpRequest| upstream.clone())
+        .with_entrypoint(mcp_simplified_abac::configure);
+    let req = UnitHttpRequest::custom("POST")
+        .with_path("/mcp/")
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .with_authentication_data(auth_with_roles(&["reader"]));
+    test.request(req)
+}
+
+fn tool_names(resp: &UnitHttpResponse) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_slice(resp.body()).expect("JSON body");
+    v["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn tools_list_json_is_filtered_to_the_callers_tools() {
+    let up = UnitHttpResponse::new(ALLOWED)
+        .with_header("content-type", "application/json")
+        .with_body(UPSTREAM_TOOLS);
+    assert_eq!(tool_names(&tools_list(up)), vec!["get_item"]);
+}
+
+#[test]
+fn tools_list_sse_response_fails_closed_with_an_empty_list() {
+    let sse = format!("event: message\ndata: {UPSTREAM_TOOLS}\n\n");
+    let up = UnitHttpResponse::new(ALLOWED)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse);
+    let resp = tools_list(up);
+    assert!(tool_names(&resp).is_empty(), "SSE tools/list must not leak the unfiltered list");
+    assert!(!String::from_utf8_lossy(resp.body()).contains("delete_item"));
+}
+
+#[test]
+fn tools_list_compressed_response_fails_closed_with_an_empty_list() {
+    let up = UnitHttpResponse::new(ALLOWED)
+        .with_header("content-type", "application/json")
+        .with_header("content-encoding", "gzip")
+        .with_body(UPSTREAM_TOOLS);
+    let resp = tools_list(up);
+    assert!(tool_names(&resp).is_empty(), "compressed tools/list must fail closed");
 }

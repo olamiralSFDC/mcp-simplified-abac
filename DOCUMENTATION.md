@@ -18,7 +18,7 @@ Form-based per-identity access control for MCP tools — enforced by the embedde
    - [Safe rollout with observe mode](#safe-rollout-with-observe-mode)
 7. [FAQ](#faq)
 8. [Scope and limitations](#scope-and-limitations)
-9. [Comparison with native MCP Access Control](#comparison-with-native-mcp-access-control)
+9. [Comparison with native MCP Attribute-Based Access Control](#comparison-with-native-mcp-attribute-based-access-control)
 10. [Build and publish](#build-and-publish)
 11. [Troubleshooting](#troubleshooting)
 
@@ -26,12 +26,14 @@ Form-based per-identity access control for MCP tools — enforced by the embedde
 
 ## Overview
 
-**MCP Simplified ABAC** provides attribute-based access control (ABAC) for MCP tool calls, configured through a form rather than hand-written Cedar rules. The form is translated to Cedar policy text at load time and evaluated by the embedded `cedar-policy` engine — the same engine and decision semantics used by the native MCP Access Control policy.
+**MCP Simplified ABAC** provides attribute-based access control (ABAC) for MCP tool calls, configured through a form rather than hand-written Cedar rules. The form is translated to Cedar policy text at load time and evaluated by the embedded `cedar-policy` engine — the same engine and decision semantics used by the native MCP Attribute-Based Access Control policy.
 
 The policy gates two MCP operations:
 
 - **`tools/call`** — allow or deny the call based on the caller's identity claims.
 - **`tools/list`** — filter the response to only the tools the caller may call, so discovery and enforcement are always consistent.
+
+**What this does NOT cover vs the native policy:** `tools/call` and `tools/list` only (no `resources/*` or `prompts/*`); JWT claims only (no IP, header or tier attributes); and it needs an upstream auth policy (e.g. JWT Validation) to populate the claims.
 
 ---
 
@@ -78,7 +80,7 @@ For `tools/list`, the same Cedar engine is queried per tool and the response is 
 |---|---|---|---|
 | `claims` | array | — | **Required.** One or more claim blocks. See [Claim block fields](#claim-block-fields). |
 | `enforcement` | `enforce` \| `observe` | `enforce` | `enforce` = reject denied calls (fail-closed). `observe` = log the decision but allow (for soak testing before enforcing). |
-| `rejectStatusCode` | integer | `403` | HTTP status code returned on a denied, enforced call. |
+| `rejectStatusCode` | integer | `403` | HTTP status code returned on a denied, enforced call. Must be between 400 and 599; any other value (including negative) makes the policy fail to load. |
 
 ### Claim block fields
 
@@ -103,7 +105,7 @@ Each entry in `rules`:
 
 ### Claim path conventions
 
-The `claim` field uses the same dotted-path convention as the native MCP Access Control policy. The JWT Validation policy stores decoded JWT claims under a `claims` object, so a JWT claim named `roles` becomes `claims.roles` in the path:
+The `claim` field uses the same dotted-path convention as the native MCP Attribute-Based Access Control policy. The JWT Validation policy stores decoded JWT claims under a `claims` object, so a JWT claim named `roles` becomes `claims.roles` in the path:
 
 | Dimension | Claim path | Typical JWT claim |
 |---|---|---|
@@ -297,11 +299,11 @@ In `observe` mode, the policy logs every decision to the gateway log but allows 
 
 If you want to block ALL tools for a given claim value, use `deny+all` (`effect=deny`, `scope=all`, no `exceptTools`). To block all tools except a small set, use `deny+all` with `exceptTools` listing the tools that should still be permitted.
 
-### What is the difference between this policy and the native MCP Access Control policy?
+### What is the difference between this policy and the native MCP Attribute-Based Access Control policy?
 
 Both use the same embedded Cedar engine and enforce the same Cedar semantics. The difference is in how rules are expressed:
 
-| | MCP Simplified ABAC | Native MCP Access Control |
+| | MCP Simplified ABAC | Native MCP Attribute-Based Access Control |
 |---|---|---|
 | **Rule authoring** | Form-based claim blocks (no Cedar knowledge required) | Hand-written Cedar policy text |
 | **Logic across claims** | OR across blocks — allows from multiple blocks are unioned | Full Cedar AND/OR logic within a single policy |
@@ -311,7 +313,7 @@ Both use the same embedded Cedar engine and enforce the same Cedar semantics. Th
 
 **When to use the native policy:** You need AND-logic (e.g. "caller must have `role=admin` AND `account_type=service`") or other advanced Cedar constructs.
 
-See the [MCP Access Control policy documentation](https://docs.mulesoft.com/gateway/policies-included-mcp-access-control) for details on the native policy.
+See the [MCP Attribute-Based Access Control policy documentation](https://docs.mulesoft.com/gateway/latest/policies-included-mcp-attribute-access-control) for details on the native policy.
 
 ### What authentication policy must be applied before this one?
 
@@ -327,18 +329,30 @@ See the [JWT Validation policy documentation](https://docs.mulesoft.com/gateway/
 |---|---|
 | MCP `tools/call` — gate by identity claims | REST API method/path-based access control |
 | MCP `tools/list` — filter discovery | LLM completion requests |
-| Any JWT claim as an ABAC dimension | AND-logic across different claims in one rule (use the native MCP Access Control policy for that) |
+| Any JWT claim as an ABAC dimension | AND-logic across different claims in one rule (use the native MCP Attribute-Based Access Control policy for that) |
 | Arrays and scalar string claims | |
 
-Non-MCP requests (HTTP, initialize, ping) pass through without evaluation.
+Non-MCP requests (initialize, ping, notifications, etc.) pass through without evaluation.
 
-**AND-logic:** This policy evaluates claim blocks independently and unions the results (OR across blocks). For true AND-logic within a single rule — e.g. "caller must be in group X AND have account type Y" — use the native **MCP Access Control** policy with hand-written Cedar.
+### Requests the policy cannot evaluate (fail-closed)
+
+In `enforce` mode these are denied with the same `rejectStatusCode` and a JSON body `{"error":"mcp_access_denied","reason":"<code>"}`. In `observe` mode they are logged as violations and passed through.
+
+| Request | `reason` | Why |
+|---|---|---|
+| `tools/call` with a missing or non-string `params.name` (e.g. `{"params":{}}`, `{"params":{"name":123}}`) | `invalid_tool_call` | No tool name, so no Cedar decision is possible. |
+| JSON-RPC batch (a JSON array), including allowed-only, mixed and empty batches | `batch_not_permitted` | Per-call decisions inside a batch are not evaluated; send calls individually. |
+| Non-empty body that is not a JSON-RPC object or array (garbage, truncated JSON, a compressed body) | `unparseable_body` | Anything the policy cannot read is anything it cannot authorize. |
+
+An **empty body passes** in both modes: a `GET` opens the Streamable HTTP SSE stream and a `DELETE` ends a session; neither carries a tool call.
+
+**AND-logic:** This policy evaluates claim blocks independently and unions the results (OR across blocks). For true AND-logic within a single rule — e.g. "caller must be in group X AND have account type Y" — use the native **MCP Attribute-Based Access Control** policy with hand-written Cedar.
 
 ---
 
-## Comparison with native MCP Access Control
+## Comparison with native MCP Attribute-Based Access Control
 
-| | MCP Simplified ABAC | Native MCP Access Control |
+| | MCP Simplified ABAC | Native MCP Attribute-Based Access Control |
 |---|---|---|
 | **Configuration** | Form (claim blocks + rules) | Hand-written Cedar |
 | **AND-logic across claims** | No — OR across blocks | Yes |
@@ -394,5 +408,5 @@ Apply the **definition** asset in API Manager, not the `-flex` implementation as
 | A dimension is missing (e.g. `groups` is null) | The principal lacks that claim, or the IdP mapper is not configured. | Check IdP mappers. For user attributes, ensure unmananged attributes are enabled. |
 | Policy refuses to load ("Launch Error") | Invalid configuration: missing rules, `scope=specific` with no `tools`, unrecognized `effect`/`scope` value. | Check the gateway log for the specific compile error. |
 | Allowed call returns 404 | Upstream path issue. | Verify the MCP proxy path includes a trailing slash (e.g. `/mcp/`). |
-| Denial returns JSON-RPC `-32008` in HTTP 200 | The native MCP Access Control policy is answering, not this one. | Confirm this policy is enabled and the native policy is not also applied. |
+| Denial returns JSON-RPC `-32008` in HTTP 200 | The native MCP Attribute-Based Access Control policy is answering, not this one. | Confirm this policy is enabled and the native policy is not also applied. |
 | Config change does not take effect immediately | The gateway polls for config updates. | Wait ~15–30 seconds after saving and retry. |
